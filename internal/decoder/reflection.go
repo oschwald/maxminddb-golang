@@ -1,6 +1,7 @@
 package decoder
 
 import (
+	"bytes"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -153,6 +154,100 @@ func (d *ReflectionDecoder) DecodePath(
 // reaches stable storage and before it is published for concurrent use.
 func (d *ReflectionDecoder) PrepareForConcurrentUse() {
 	d.callbackDecoder = &d.DataDecoder
+}
+
+// RejectRepeatedMetadataKeys returns an error if the metadata map at the start
+// of the buffer, or its description map, repeats a key. For a repeated scalar
+// field such as node_count, the decoder keeps the last value, but other
+// readers can keep the first, so the two would read the same file
+// differently. descriptionLen is the length of the decoded description map.
+// Call this method only after DecodeWithBudget decodes the metadata without
+// an error. That decode bounds the size of the maps and checks their types.
+func (d *ReflectionDecoder) RejectRepeatedMetadataKeys(descriptionLen int) error {
+	bounded := newBudgetedDecoder(d)
+	return bounded.rejectRepeatedKeys(0, "metadata", descriptionLen)
+}
+
+// rejectRepeatedKeys checks the map at offset. mapName names the map in the
+// error. If descriptionLen is not negative, the map is the metadata map, and
+// the method also checks the map in the description key.
+func (d *ReflectionDecoder) rejectRepeatedKeys(
+	offset uint,
+	mapName string,
+	descriptionLen int,
+) error {
+	kind, size, offset, _, err := d.resolveCtrlData(offset)
+	if err != nil {
+		return err
+	}
+	if kind != KindMap {
+		return unexpectedKindErr(KindMap, kind)
+	}
+	// The keys alias the buffer. A valid metadata map has few keys, so they
+	// fit in the array.
+	var array [16][]byte
+	keys := array[:0]
+	for range size {
+		var key []byte
+		key, offset, err = d.decodeKey(offset)
+		if err != nil {
+			return err
+		}
+		// Keys can share bytes through pointers. The budget bounds the bytes
+		// that the sort compares.
+		err = d.reserveExactPayload(uint(len(key)))
+		if err != nil {
+			return err
+		}
+		keys = append(keys, key)
+		if descriptionLen >= 0 && string(key) == "description" {
+			err = d.rejectRepeatedDescriptionKeys(offset, descriptionLen)
+			if err != nil {
+				return err
+			}
+		}
+		offset, err = d.nextValueOffset(offset, 1)
+		if err != nil {
+			return err
+		}
+	}
+	// Sort so that the check is not quadratic for a large hostile map.
+	slices.SortFunc(keys, bytes.Compare)
+	for i := 1; i < len(keys); i++ {
+		if bytes.Equal(keys[i-1], keys[i]) {
+			return newRepeatedKeyError(keys[i], mapName)
+		}
+	}
+	return nil
+}
+
+// rejectRepeatedDescriptionKeys checks the description map at offset. The
+// decoded map has one entry for each distinct key. If the encoded map has
+// decodedLen entries and the metadata map has one description key, the
+// description keys are distinct, and the method does not read them.
+func (d *ReflectionDecoder) rejectRepeatedDescriptionKeys(offset uint, decodedLen int) error {
+	//nolint:dogsled // only the map size matters here
+	_, size, _, _, err := d.resolveCtrlData(offset)
+	if err != nil {
+		return err
+	}
+	if size == uint(decodedLen) {
+		return nil
+	}
+	return d.rejectRepeatedKeys(offset, "metadata description", -1)
+}
+
+func newRepeatedKeyError(key []byte, mapName string) error {
+	const maxPrintedKeyLen = 64
+	if len(key) > maxPrintedKeyLen {
+		return mmdberrors.NewInvalidDatabaseError(
+			"repeated key of %d bytes that starts with %q in the %s map",
+			len(key),
+			key[:maxPrintedKeyLen],
+			mapName,
+		)
+	}
+	return mmdberrors.NewInvalidDatabaseError("repeated key %q in the %s map", key, mapName)
 }
 
 func (d *ReflectionDecoder) decodeRootValue(offset uint, result addressableValue) error {

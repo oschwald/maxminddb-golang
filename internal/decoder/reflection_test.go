@@ -1,6 +1,7 @@
 package decoder
 
 import (
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -8,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"unsafe"
@@ -1248,4 +1250,118 @@ func TestStructDecodeAllKeyLengthsAndPointerSlices(t *testing.T) {
 	require.NotNil(t, gotEmbedded.EmbeddedFast)
 	require.NotNil(t, gotEmbedded.PtrVal)
 	require.Equal(t, uint16(42), *gotEmbedded.PtrVal)
+}
+
+func TestRejectRepeatedMetadataKeys(t *testing.T) {
+	// The maps have more keys than the on-stack key array holds.
+	const keyCount = 40
+	makeMap := func(lastKey string) []byte {
+		buf := mapHeader(keyCount)
+		for i := range keyCount - 1 {
+			buf = append(buf, encodedString(fmt.Sprintf("key%d", i))...)
+			buf = append(buf, 0xa0)
+		}
+		buf = append(buf, encodedString(lastKey)...)
+		return append(buf, 0xa0)
+	}
+	withDescription := func(descriptions ...[]byte) []byte {
+		buf := mapHeader(len(descriptions))
+		for _, description := range descriptions {
+			buf = append(buf, encodedString("description")...)
+			buf = append(buf, description...)
+		}
+		return buf
+	}
+	longKey := strings.Repeat("k", 100)
+	longKeyField := append([]byte{0x5d, byte(len(longKey) - 29)}, longKey...)
+	// The root is a pointer to a map at the end of the buffer. The map has 3
+	// keys that point to one string of 1 MiB at offset 5. The resolved keys
+	// are more than the 2 MiB budget.
+	const sharedKeyLen = 1 << 20
+	sharedKeyMap := 5 + 4 + sharedKeyLen
+	sharedKeys := []byte{0x38}
+	sharedKeys = binary.BigEndian.AppendUint32(sharedKeys, uint32(sharedKeyMap))
+	encodedLen := sharedKeyLen - 65821
+	sharedKeys = append(
+		sharedKeys,
+		0x5f, byte(encodedLen>>16), byte(encodedLen>>8), byte(encodedLen),
+	)
+	sharedKeys = append(sharedKeys, make([]byte, sharedKeyLen)...)
+	sharedKeys = append(sharedKeys, mapHeader(3)...)
+	for range 3 {
+		sharedKeys = append(sharedKeys, ptr(5)...)
+		sharedKeys = append(sharedKeys, 0xa0)
+	}
+
+	tests := []struct {
+		name           string
+		buffer         []byte
+		descriptionLen int
+		wantErr        string
+	}{
+		{name: "distinct keys", buffer: makeMap("last")},
+		{
+			name:    "repeated key",
+			buffer:  makeMap("key3"),
+			wantErr: `repeated key "key3" in the metadata map`,
+		},
+		{
+			name: "long repeated key",
+			buffer: slices.Concat(
+				mapHeader(2), longKeyField, []byte{0xa0}, longKeyField, []byte{0xa0},
+			),
+			wantErr: `repeated key of 100 bytes that starts with "` + longKey[:64] +
+				`" in the metadata map`,
+		},
+		{
+			name:           "distinct description keys",
+			buffer:         withDescription(makeMap("last")),
+			descriptionLen: keyCount,
+		},
+		{
+			name:           "repeated description key",
+			buffer:         withDescription(makeMap("key3")),
+			descriptionLen: keyCount - 1,
+			wantErr:        `repeated key "key3" in the metadata description map`,
+		},
+		{
+			// The decoder merges the 2 maps, so the decoded length does not
+			// match either of them.
+			name:           "repeated description",
+			buffer:         withDescription(makeMap("last"), makeMap("other")),
+			descriptionLen: keyCount + 1,
+			wantErr:        `repeated key "description" in the metadata map`,
+		},
+		{
+			name:    "keys over the budget",
+			buffer:  sharedKeys,
+			wantErr: "exceeded maximum decoded record size",
+		},
+		{
+			name:    "not a map",
+			buffer:  encodedString("x"),
+			wantErr: "unexpected kind String, expected Map",
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			d := New(test.buffer)
+			err := d.RejectRepeatedMetadataKeys(test.descriptionLen)
+			if test.wantErr == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorContains(t, err, test.wantErr)
+		})
+	}
+
+	// A description map with more keys than the key array holds must not
+	// make the check allocate.
+	d := New(withDescription(makeMap("last")))
+	allocs := testing.AllocsPerRun(100, func() {
+		if err := d.RejectRepeatedMetadataKeys(keyCount); err != nil {
+			t.Fatal(err)
+		}
+	})
+	require.Zero(t, allocs)
 }
