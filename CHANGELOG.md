@@ -42,6 +42,13 @@
   and names the declaration in its error. Before, generation failed with an
   unclear type error, or wrote a decoder that called the package's function
   instead of the builtin.
+- `LookupOffset` now returns a `Result` with an error for an offset outside
+  the data section. Before, `Err` returned `nil` and `Found` returned `true`
+  for such an offset. `Decode` and `DecodePath` now return the error from
+  `Err` before decoding starts. This error is not an `InvalidDatabaseError`.
+  Before, they returned an `InvalidDatabaseError` when the decoder read past
+  the end of the data, and no error when a custom unmarshaler read nothing.
+  `LookupOffset` still accepts the offset of a `Result` that was not found.
 
 ## 2.9.1 - 2026-11-15
 
