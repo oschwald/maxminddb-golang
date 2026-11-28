@@ -49,6 +49,11 @@
   Before, they returned an `InvalidDatabaseError` when the decoder read past
   the end of the data, and no error when a custom unmarshaler read nothing.
   `LookupOffset` still accepts the offset of a `Result` that was not found.
+- `Verify` no longer decodes a large value again for each data record that
+  points to it. Before, a small database with many pointers to one large
+  value took seconds to verify. `Verify` still charges the value to the
+  decode limits of each record that points to it. `Verify` is also faster on
+  valid databases.
 
 ## 2.9.1 - 2026-11-15
 
