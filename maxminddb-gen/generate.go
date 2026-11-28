@@ -1772,31 +1772,45 @@ func (g *generator) emitDecode(
 	}
 	switch plan.kind {
 	case decodePointer:
-		decoded := g.localID("decoded", g.id())
-		fmt.Fprintf(out, "%sif %s == nil {\n", pad, target)
-		fmt.Fprintf(out, "%s\tvar %s %s\n", pad, decoded, g.typeString(plan.elem.typ))
-		g.emitDecode(out, plan.elem, cursor, decoded, next, errName, indent+1)
+		// Choose the destination once so the element decoder is emitted once.
+		// A nil target is set only after a successful decode. The flag is
+		// read before the decode because a custom unmarshaler can change the
+		// target. It also skips the store for an existing pointer.
+		id := g.id()
+		pointer := g.localID("pointer", id)
+		wasNil := g.localID("wasNil", id)
+		decoded := g.localID("decoded", id)
 		fmt.Fprintf(
 			out,
-			"%s\tif %s == nil {\n%s\t\t%s = &%s\n%s\t}\n",
+			"%s%s := %s\n%s%s := %s == nil\n%sif %s {\n%s\tvar %s %s\n%s\t%s = &%s\n%s}\n",
 			pad,
-			errName,
-			pad,
+			pointer,
 			target,
+			pad,
+			wasNil,
+			pointer,
+			pad,
+			wasNil,
+			pad,
+			decoded,
+			g.typeString(plan.elem.typ),
+			pad,
+			pointer,
 			decoded,
 			pad,
 		)
-		fmt.Fprintf(out, "%s} else {\n", pad)
-		g.emitDecode(
+		g.emitDecode(out, plan.elem, cursor, fmt.Sprintf("(*%s)", pointer), next, errName, indent)
+		fmt.Fprintf(
 			out,
-			plan.elem,
-			cursor,
-			fmt.Sprintf("(*%s)", target),
-			next,
+			"%sif %s == nil && %s {\n%s\t%s = %s\n%s}\n",
+			pad,
 			errName,
-			indent+1,
+			wasNil,
+			pad,
+			target,
+			pointer,
+			pad,
 		)
-		fmt.Fprintf(out, "%s}\n", pad)
 	case decodeCursorUnmarshaler:
 		argument := "&" + target
 		if plan.unmarshalType != nil {

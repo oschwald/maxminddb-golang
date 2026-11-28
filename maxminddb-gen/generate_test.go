@@ -854,6 +854,117 @@ func TestPointerContainers(t *testing.T) {
 	testGeneratedPackage(t)
 }
 
+func TestGenerateEmitsOneElementDecoderForEachPointerField(t *testing.T) {
+	dir := newTestModule(t, `package fixture
+
+import "github.com/oschwald/maxminddb-golang/v2/mmdbdata"
+
+// The pointer decoder must not use the new builtin.
+func new() {}
+
+// Clearing sets the field that points to it to nil when it decodes false.
+type Clearing struct {
+	parent *Record
+}
+
+func (c *Clearing) UnmarshalMaxMindDBCursor(cursor mmdbdata.Cursor) (mmdbdata.Cursor, error) {
+	value, next, err := cursor.ReadBool()
+	if err == nil && !value {
+		c.parent.Clearing = nil
+	}
+	return next, err
+}
+
+type Record struct {
+	One      *uint32   `+"`maxminddb:\"one\"`"+`
+	Two      **uint32  `+"`maxminddb:\"two\"`"+`
+	Three    ***uint32 `+"`maxminddb:\"three\"`"+`
+	Clearing *Clearing `+"`maxminddb:\"clearing\"`"+`
+}
+`)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "record_test.go"), []byte(`package fixture
+
+import (
+	"testing"
+
+	"github.com/oschwald/maxminddb-golang/v2/mmdbdata"
+)
+
+func decodeField(record *Record, key string, value ...byte) error {
+	data := append([]byte{0xe1, 0x40 | byte(len(key))}, key...)
+	data = append(data, value...)
+	_, err := record.UnmarshalMaxMindDBCursor(mmdbdata.NewDecoder(data, 0).Cursor())
+	return err
+}
+
+func TestNestedPointers(t *testing.T) {
+	var record Record
+	for _, key := range []string{"one", "two", "three"} {
+		if err := decodeField(&record, key, 0x41, 'a'); err == nil {
+			t.Fatalf("decoding a string into %s succeeded", key)
+		}
+	}
+	if record.One != nil || record.Two != nil || record.Three != nil {
+		t.Fatalf("failed decode set a nil pointer: %#v", record)
+	}
+
+	for _, key := range []string{"one", "two", "three"} {
+		if err := decodeField(&record, key, 0xc1, 7); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if *record.One != 7 || **record.Two != 7 || ***record.Three != 7 {
+		t.Fatalf("decoded %d, %d and %d", *record.One, **record.Two, ***record.Three)
+	}
+
+	one, two, three := record.One, *record.Two, **record.Three
+	outerTwo, outerThree, middleThree := record.Two, record.Three, *record.Three
+	for _, key := range []string{"one", "two", "three"} {
+		if err := decodeField(&record, key, 0xc1, 9); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if record.One != one || *record.Two != two || **record.Three != three ||
+		record.Two != outerTwo || record.Three != outerThree || *record.Three != middleThree {
+		t.Fatal("existing pointers were not reused")
+	}
+	if *one != 9 || *two != 9 || *three != 9 {
+		t.Fatalf("decoded reused %d, %d and %d", *one, *two, *three)
+	}
+
+	// A nil inner pointer under an existing outer pointer also stays nil.
+	*record.Two = nil
+	**record.Three = nil
+	for _, key := range []string{"two", "three"} {
+		if err := decodeField(&record, key, 0x41, 'a'); err == nil {
+			t.Fatalf("decoding a string into %s succeeded", key)
+		}
+	}
+	if record.Two != outerTwo || *record.Two != nil {
+		t.Fatalf("failed decode changed the inner pointer of two: %#v", record)
+	}
+	if record.Three != outerThree || *record.Three != middleThree || **record.Three != nil {
+		t.Fatalf("failed decode changed an inner pointer of three: %#v", record)
+	}
+
+	// The decoder does not restore a pointer that its own callback cleared.
+	record.Clearing = &Clearing{parent: &record}
+	if err := decodeField(&record, "clearing", 0x00, 0x07); err != nil {
+		t.Fatal(err)
+	}
+	if record.Clearing != nil {
+		t.Fatal("decoder restored a pointer that the callback cleared")
+	}
+}
+`), 0o600))
+
+	t.Chdir(dir)
+	require.NoError(t, run([]string{"model.go"}))
+	generated := readTestFile(t, "model_maxminddb.go")
+	require.Equal(t, 3, bytes.Count(generated, []byte(".ReadInteger()")))
+	testGeneratedPackage(t)
+}
+
 func TestGeneratedIntegerBoundaries(t *testing.T) {
 	dir := newTestModule(t, `package fixture
 
@@ -2579,9 +2690,9 @@ func TestGeneratedLocalsDoNotShadowPackageNames(t *testing.T) {
 	numberedStems := []string{
 		"converted", "decoded", "elementCursor", "elementErr", "elementNext",
 		"entries", "index", "indexValue", "integerSigned", "integerValue", "key",
-		"keyCursor", "keyErr", "ok", "oldLen", "openErr", "rawKey", "signedValue",
-		"size", "sizeReady", "sizeValue", "unsignedValue", "value", "valueCursor",
-		"valueErr", "valueNext", "values",
+		"keyCursor", "keyErr", "ok", "oldLen", "openErr", "pointer", "rawKey",
+		"signedValue", "size", "sizeReady", "sizeValue", "unsignedValue", "value",
+		"valueCursor", "valueErr", "valueNext", "values", "wasNil",
 	}
 	packageNames := map[string]bool{"Record": true}
 	for _, name := range fixedNames {

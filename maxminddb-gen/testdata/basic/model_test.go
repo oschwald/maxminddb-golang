@@ -968,6 +968,29 @@ func BenchmarkGeneratedBytesReused(b *testing.B) {
 	}
 }
 
+func BenchmarkGeneratedPointer(b *testing.B) {
+	data := singleFieldRecord("enabled", []byte{0x01, 0x07})
+	decoder := mmdbdata.NewDecoder(data, 0)
+	for _, reuse := range []bool{false, true} {
+		name := "nil"
+		if reuse {
+			name = "reused"
+		}
+		b.Run(name, func(b *testing.B) {
+			var record Record
+			b.ReportAllocs()
+			for b.Loop() {
+				if !reuse {
+					record.Enabled = nil
+				}
+				if _, err := record.UnmarshalMaxMindDBCursor(decoder.Cursor()); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
 func malformedRecord(key string, containerHeader []byte) []byte {
 	data := []byte{0xe1, byte(0x40 + len(key))}
 	data = append(data, key...)

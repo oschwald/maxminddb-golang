@@ -29,14 +29,15 @@ func maxminddbGenDecodeByteShapes(cursor mmdbdata.Cursor, out *ByteShapes) (mmdb
 				return mmdbdata.Cursor{}, mmdbdata.NewInvalidDatabaseError("duplicate map key %q", key)
 			}
 			seenFields |= 1
-			if out.Pointer == nil {
+			pointer1 := out.Pointer
+			wasNil1 := pointer1 == nil
+			if wasNil1 {
 				var decoded1 []byte
-				decoded1, next, err = maxminddbGen_model_5fmaxminddb_Bytes(valueCursor, decoded1)
-				if err == nil {
-					out.Pointer = &decoded1
-				}
-			} else {
-				(*out.Pointer), next, err = maxminddbGen_model_5fmaxminddb_Bytes(valueCursor, (*out.Pointer))
+				pointer1 = &decoded1
+			}
+			(*pointer1), next, err = maxminddbGen_model_5fmaxminddb_Bytes(valueCursor, (*pointer1))
+			if err == nil && wasNil1 {
+				out.Pointer = pointer1
 			}
 			if err != nil {
 				return mmdbdata.Cursor{}, fmt.Errorf("decoding field pointer: %w", mmdbdata.NormalizeUnmarshalError[[]byte](err))
@@ -372,22 +373,19 @@ func maxminddbGenDecodeRecord(cursor mmdbdata.Cursor, out *Record) (mmdbdata.Cur
 				return mmdbdata.Cursor{}, mmdbdata.NewInvalidDatabaseError("duplicate map key %q", key)
 			}
 			seenFields |= 32
-			if out.Enabled == nil {
+			pointer11 := out.Enabled
+			wasNil11 := pointer11 == nil
+			if wasNil11 {
 				var decoded11 bool
-				var value12 bool
-				value12, next, err = valueCursor.ReadBool()
-				if err == nil {
-					decoded11 = bool(value12)
-				}
-				if err == nil {
-					out.Enabled = &decoded11
-				}
-			} else {
-				var value13 bool
-				value13, next, err = valueCursor.ReadBool()
-				if err == nil {
-					(*out.Enabled) = bool(value13)
-				}
+				pointer11 = &decoded11
+			}
+			var value12 bool
+			value12, next, err = valueCursor.ReadBool()
+			if err == nil {
+				(*pointer11) = bool(value12)
+			}
+			if err == nil && wasNil11 {
+				out.Enabled = pointer11
 			}
 			if err != nil {
 				return mmdbdata.Cursor{}, fmt.Errorf("decoding field enabled: %w", mmdbdata.NormalizeUnmarshalError[bool](err))
@@ -397,61 +395,61 @@ func maxminddbGenDecodeRecord(cursor mmdbdata.Cursor, out *Record) (mmdbdata.Cur
 				return mmdbdata.Cursor{}, mmdbdata.NewInvalidDatabaseError("duplicate map key %q", key)
 			}
 			seenFields |= 64
-			values14, openErr14 := valueCursor.Slice()
-			if openErr14 != nil {
-				err = mmdbdata.NormalizeUnmarshalError[[]uint16](openErr14)
+			values13, openErr13 := valueCursor.Slice()
+			if openErr13 != nil {
+				err = mmdbdata.NormalizeUnmarshalError[[]uint16](openErr13)
 			} else {
-				sizeValue14, sizeReady14 := values14.SizeForCapacity(cap(out.Values))
-				if !sizeReady14 {
-					sizeValue14, err = values14.Size()
+				sizeValue13, sizeReady13 := values13.SizeForCapacity(cap(out.Values))
+				if !sizeReady13 {
+					sizeValue13, err = values13.Size()
 				}
 				if err == nil {
-					size14 := int(sizeValue14)
-					oldLen14 := len(out.Values)
-					if out.Values == nil || cap(out.Values) < size14 {
-						out.Values = make([]uint16, size14)
+					size13 := int(sizeValue13)
+					oldLen13 := len(out.Values)
+					if out.Values == nil || cap(out.Values) < size13 {
+						out.Values = make([]uint16, size13)
 					} else {
-						out.Values = out.Values[:size14]
+						out.Values = out.Values[:size13]
 						clear(out.Values)
-						if oldLen14 > size14 {
-							clear(out.Values[size14:oldLen14])
+						if oldLen13 > size13 {
+							clear(out.Values[size13:oldLen13])
 						}
 					}
-					var elementNext14 mmdbdata.Cursor
+					var elementNext13 mmdbdata.Cursor
 					for {
-						indexValue14, elementCursor14, ok14 := values14.Next(elementNext14)
-						if !ok14 {
+						indexValue13, elementCursor13, ok13 := values13.Next(elementNext13)
+						if !ok13 {
 							break
 						}
-						index14 := int(indexValue14)
-						var elementErr14 error
-						var integerValue15 uint64
-						var integerSigned15 bool
-						integerValue15, integerSigned15, elementNext14, elementErr14 = elementCursor14.ReadInteger()
-						if elementErr14 == nil && integerSigned15 {
-							signedValue15 := int64(integerValue15)
-							converted15 := uint16(signedValue15)
-							if signedValue15 < 0 || uint64(converted15) != uint64(signedValue15) {
-								elementErr14 = mmdbdata.NewUnmarshalTypeError[uint16](signedValue15)
+						index13 := int(indexValue13)
+						var elementErr13 error
+						var integerValue14 uint64
+						var integerSigned14 bool
+						integerValue14, integerSigned14, elementNext13, elementErr13 = elementCursor13.ReadInteger()
+						if elementErr13 == nil && integerSigned14 {
+							signedValue14 := int64(integerValue14)
+							converted14 := uint16(signedValue14)
+							if signedValue14 < 0 || uint64(converted14) != uint64(signedValue14) {
+								elementErr13 = mmdbdata.NewUnmarshalTypeError[uint16](signedValue14)
 							} else {
-								out.Values[index14] = converted15
+								out.Values[index13] = converted14
 							}
-						} else if elementErr14 == nil {
-							unsignedValue15 := integerValue15
-							converted15 := uint16(unsignedValue15)
-							if uint64(converted15) != unsignedValue15 {
-								elementErr14 = mmdbdata.NewUnmarshalTypeError[uint16](unsignedValue15)
+						} else if elementErr13 == nil {
+							unsignedValue14 := integerValue14
+							converted14 := uint16(unsignedValue14)
+							if uint64(converted14) != unsignedValue14 {
+								elementErr13 = mmdbdata.NewUnmarshalTypeError[uint16](unsignedValue14)
 							} else {
-								out.Values[index14] = converted15
+								out.Values[index13] = converted14
 							}
 						}
-						if elementErr14 != nil {
-							err = fmt.Errorf("decoding index %d: %w", index14, mmdbdata.NormalizeUnmarshalError[uint16](elementErr14))
+						if elementErr13 != nil {
+							err = fmt.Errorf("decoding index %d: %w", index13, mmdbdata.NormalizeUnmarshalError[uint16](elementErr13))
 							break
 						}
 					}
 					if err == nil {
-						next, err = values14.End()
+						next, err = values13.End()
 					}
 				}
 			}
@@ -463,36 +461,36 @@ func maxminddbGenDecodeRecord(cursor mmdbdata.Cursor, out *Record) (mmdbdata.Cur
 				return mmdbdata.Cursor{}, mmdbdata.NewInvalidDatabaseError("duplicate map key %q", key)
 			}
 			seenFields |= 128
-			entries16, openErr16 := valueCursor.Map()
-			if openErr16 != nil {
-				err = mmdbdata.NormalizeUnmarshalError[map[string]string](openErr16)
+			entries15, openErr15 := valueCursor.Map()
+			if openErr15 != nil {
+				err = mmdbdata.NormalizeUnmarshalError[map[string]string](openErr15)
 			} else {
-				size16 := entries16.Size()
+				size15 := entries15.Size()
 				if out.Lookup == nil {
-					out.Lookup = make(map[string]string, int(size16))
+					out.Lookup = make(map[string]string, int(size15))
 				}
-				var valueNext16 mmdbdata.Cursor
+				var valueNext15 mmdbdata.Cursor
 				for {
-					rawKey16, valueCursor16, ok16 := entries16.Next(valueNext16)
-					if !ok16 {
+					rawKey15, valueCursor15, ok15 := entries15.Next(valueNext15)
+					if !ok15 {
 						break
 					}
-					key16 := string(string(rawKey16))
-					var decoded16 string
-					var valueErr16 error
-					var value17 string
-					value17, valueNext16, valueErr16 = valueCursor16.ReadString()
-					if valueErr16 == nil {
-						decoded16 = string(value17)
+					key15 := string(string(rawKey15))
+					var decoded15 string
+					var valueErr15 error
+					var value16 string
+					value16, valueNext15, valueErr15 = valueCursor15.ReadString()
+					if valueErr15 == nil {
+						decoded15 = string(value16)
 					}
-					if valueErr16 != nil {
-						err = fmt.Errorf("decoding map key %q: %w", key16, mmdbdata.NormalizeUnmarshalError[string](valueErr16))
+					if valueErr15 != nil {
+						err = fmt.Errorf("decoding map key %q: %w", key15, mmdbdata.NormalizeUnmarshalError[string](valueErr15))
 						break
 					}
-					out.Lookup[key16] = decoded16
+					out.Lookup[key15] = decoded15
 				}
 				if err == nil {
-					next, err = entries16.End()
+					next, err = entries15.End()
 				}
 			}
 			if err != nil {
@@ -503,51 +501,51 @@ func maxminddbGenDecodeRecord(cursor mmdbdata.Cursor, out *Record) (mmdbdata.Cur
 				return mmdbdata.Cursor{}, mmdbdata.NewInvalidDatabaseError("duplicate map key %q", key)
 			}
 			seenFields |= 256
-			entries18, openErr18 := valueCursor.Map()
-			if openErr18 != nil {
-				err = mmdbdata.NormalizeUnmarshalError[map[Code]uint8](openErr18)
+			entries17, openErr17 := valueCursor.Map()
+			if openErr17 != nil {
+				err = mmdbdata.NormalizeUnmarshalError[map[Code]uint8](openErr17)
 			} else {
-				size18 := entries18.Size()
+				size17 := entries17.Size()
 				if out.Names == nil {
-					out.Names = make(map[Code]uint8, int(size18))
+					out.Names = make(map[Code]uint8, int(size17))
 				}
-				var valueNext18 mmdbdata.Cursor
+				var valueNext17 mmdbdata.Cursor
 				for {
-					rawKey18, valueCursor18, ok18 := entries18.Next(valueNext18)
-					if !ok18 {
+					rawKey17, valueCursor17, ok17 := entries17.Next(valueNext17)
+					if !ok17 {
 						break
 					}
-					key18 := Code(string(rawKey18))
-					var decoded18 uint8
-					var valueErr18 error
-					var integerValue19 uint64
-					var integerSigned19 bool
-					integerValue19, integerSigned19, valueNext18, valueErr18 = valueCursor18.ReadInteger()
-					if valueErr18 == nil && integerSigned19 {
-						signedValue19 := int64(integerValue19)
-						converted19 := uint8(signedValue19)
-						if signedValue19 < 0 || uint64(converted19) != uint64(signedValue19) {
-							valueErr18 = mmdbdata.NewUnmarshalTypeError[uint8](signedValue19)
+					key17 := Code(string(rawKey17))
+					var decoded17 uint8
+					var valueErr17 error
+					var integerValue18 uint64
+					var integerSigned18 bool
+					integerValue18, integerSigned18, valueNext17, valueErr17 = valueCursor17.ReadInteger()
+					if valueErr17 == nil && integerSigned18 {
+						signedValue18 := int64(integerValue18)
+						converted18 := uint8(signedValue18)
+						if signedValue18 < 0 || uint64(converted18) != uint64(signedValue18) {
+							valueErr17 = mmdbdata.NewUnmarshalTypeError[uint8](signedValue18)
 						} else {
-							decoded18 = converted19
+							decoded17 = converted18
 						}
-					} else if valueErr18 == nil {
-						unsignedValue19 := integerValue19
-						converted19 := uint8(unsignedValue19)
-						if uint64(converted19) != unsignedValue19 {
-							valueErr18 = mmdbdata.NewUnmarshalTypeError[uint8](unsignedValue19)
+					} else if valueErr17 == nil {
+						unsignedValue18 := integerValue18
+						converted18 := uint8(unsignedValue18)
+						if uint64(converted18) != unsignedValue18 {
+							valueErr17 = mmdbdata.NewUnmarshalTypeError[uint8](unsignedValue18)
 						} else {
-							decoded18 = converted19
+							decoded17 = converted18
 						}
 					}
-					if valueErr18 != nil {
-						err = fmt.Errorf("decoding map key %q: %w", key18, mmdbdata.NormalizeUnmarshalError[uint8](valueErr18))
+					if valueErr17 != nil {
+						err = fmt.Errorf("decoding map key %q: %w", key17, mmdbdata.NormalizeUnmarshalError[uint8](valueErr17))
 						break
 					}
-					out.Names[key18] = decoded18
+					out.Names[key17] = decoded17
 				}
 				if err == nil {
-					next, err = entries18.End()
+					next, err = entries17.End()
 				}
 			}
 			if err != nil {
@@ -608,61 +606,61 @@ func maxminddbGen_model_5fmaxminddb_ByteSlice(cursor mmdbdata.Cursor, target []b
 	}
 	var next mmdbdata.Cursor
 	var err error
-	values20, openErr20 := cursor.Slice()
-	if openErr20 != nil {
-		err = mmdbdata.NormalizeUnmarshalError[[]byte](openErr20)
+	values19, openErr19 := cursor.Slice()
+	if openErr19 != nil {
+		err = mmdbdata.NormalizeUnmarshalError[[]byte](openErr19)
 	} else {
-		sizeValue20, sizeReady20 := values20.SizeForCapacity(cap(target))
-		if !sizeReady20 {
-			sizeValue20, err = values20.Size()
+		sizeValue19, sizeReady19 := values19.SizeForCapacity(cap(target))
+		if !sizeReady19 {
+			sizeValue19, err = values19.Size()
 		}
 		if err == nil {
-			size20 := int(sizeValue20)
-			oldLen20 := len(target)
-			if target == nil || cap(target) < size20 {
-				target = make([]byte, size20)
+			size19 := int(sizeValue19)
+			oldLen19 := len(target)
+			if target == nil || cap(target) < size19 {
+				target = make([]byte, size19)
 			} else {
-				target = target[:size20]
+				target = target[:size19]
 				clear(target)
-				if oldLen20 > size20 {
-					clear(target[size20:oldLen20])
+				if oldLen19 > size19 {
+					clear(target[size19:oldLen19])
 				}
 			}
-			var elementNext20 mmdbdata.Cursor
+			var elementNext19 mmdbdata.Cursor
 			for {
-				indexValue20, elementCursor20, ok20 := values20.Next(elementNext20)
-				if !ok20 {
+				indexValue19, elementCursor19, ok19 := values19.Next(elementNext19)
+				if !ok19 {
 					break
 				}
-				index20 := int(indexValue20)
-				var elementErr20 error
-				var integerValue21 uint64
-				var integerSigned21 bool
-				integerValue21, integerSigned21, elementNext20, elementErr20 = elementCursor20.ReadInteger()
-				if elementErr20 == nil && integerSigned21 {
-					signedValue21 := int64(integerValue21)
-					converted21 := byte(signedValue21)
-					if signedValue21 < 0 || uint64(converted21) != uint64(signedValue21) {
-						elementErr20 = mmdbdata.NewUnmarshalTypeError[byte](signedValue21)
+				index19 := int(indexValue19)
+				var elementErr19 error
+				var integerValue20 uint64
+				var integerSigned20 bool
+				integerValue20, integerSigned20, elementNext19, elementErr19 = elementCursor19.ReadInteger()
+				if elementErr19 == nil && integerSigned20 {
+					signedValue20 := int64(integerValue20)
+					converted20 := byte(signedValue20)
+					if signedValue20 < 0 || uint64(converted20) != uint64(signedValue20) {
+						elementErr19 = mmdbdata.NewUnmarshalTypeError[byte](signedValue20)
 					} else {
-						target[index20] = converted21
+						target[index19] = converted20
 					}
-				} else if elementErr20 == nil {
-					unsignedValue21 := integerValue21
-					converted21 := byte(unsignedValue21)
-					if uint64(converted21) != unsignedValue21 {
-						elementErr20 = mmdbdata.NewUnmarshalTypeError[byte](unsignedValue21)
+				} else if elementErr19 == nil {
+					unsignedValue20 := integerValue20
+					converted20 := byte(unsignedValue20)
+					if uint64(converted20) != unsignedValue20 {
+						elementErr19 = mmdbdata.NewUnmarshalTypeError[byte](unsignedValue20)
 					} else {
-						target[index20] = converted21
+						target[index19] = converted20
 					}
 				}
-				if elementErr20 != nil {
-					err = fmt.Errorf("decoding index %d: %w", index20, mmdbdata.NormalizeUnmarshalError[byte](elementErr20))
+				if elementErr19 != nil {
+					err = fmt.Errorf("decoding index %d: %w", index19, mmdbdata.NormalizeUnmarshalError[byte](elementErr19))
 					break
 				}
 			}
 			if err == nil {
-				next, err = values20.End()
+				next, err = values19.End()
 			}
 		}
 	}

@@ -49,6 +49,10 @@
   Before, they returned an `InvalidDatabaseError` when the decoder read past
   the end of the data, and no error when a custom unmarshaler read nothing.
   `LookupOffset` still accepts the offset of a `Result` that was not found.
+- `maxminddb-gen` now emits the element decoder once for each pointer field.
+  Before, it emitted the decoder twice for each pointer level, so a `**T` field
+  got four copies. Regenerate to get the smaller output. Decoding behavior does
+  not change.
 
 ## 2.9.1 - 2026-11-15
 
