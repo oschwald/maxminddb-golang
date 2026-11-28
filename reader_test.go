@@ -1102,6 +1102,11 @@ func TestLookupOffsetRejectsOutOfRangeOffset(t *testing.T) {
 	require.False(t, result.Found())
 }
 
+func TestCloseZeroValueReader(t *testing.T) {
+	var reader Reader
+	require.NoError(t, reader.Close())
+}
+
 func TestLookupRejectsInvalidAddress(t *testing.T) {
 	for _, recordSize := range []uint{24, 28, 32} {
 		t.Run(fmt.Sprintf("%d-bit", recordSize), func(t *testing.T) {

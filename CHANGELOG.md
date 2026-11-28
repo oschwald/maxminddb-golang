@@ -102,6 +102,7 @@
   depth. `Reader.Verify` still rejects these values. The check before the
   allocation of a map or slice with 1,024 or more entries also still rejects
   them.
+- Fixed a panic when `Close` is called on a zero-value `Reader`.
 
 ## 2.9.1 - 2026-11-15
 

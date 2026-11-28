@@ -328,7 +328,8 @@ func openFallback(f *os.File, size int) (data []byte, err error) {
 // Close returns the resources used by the database to the system.
 func (r *Reader) Close() error {
 	var err error
-	if r.hasMappedFile.CompareAndSwap(true, false) {
+	// hasMappedFile is nil on a zero-value Reader.
+	if r.hasMappedFile != nil && r.hasMappedFile.CompareAndSwap(true, false) {
 		err = munmap(r.buffer)
 	}
 	r.buffer = nil
