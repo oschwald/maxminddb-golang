@@ -1501,6 +1501,41 @@ func BenchmarkTestDatabaseCityLookup(b *testing.B) {
 	}
 }
 
+func BenchmarkTestDatabaseLookupOffset(b *testing.B) {
+	db, addresses := openTestDatabaseBenchmark(b)
+
+	offsets := make([]uintptr, len(addresses))
+	for i, address := range addresses {
+		lookupResult := db.Lookup(address)
+		require.NoError(b, lookupResult.Err())
+		require.True(b, lookupResult.Found())
+		offsets[i] = lookupResult.Offset()
+	}
+
+	b.Run("Lookup", func(b *testing.B) {
+		var i uint
+		for b.Loop() {
+			lookupResult := db.LookupOffset(offsets[i%uint(len(offsets))])
+			if err := lookupResult.Err(); err != nil {
+				b.Fatal(err)
+			}
+			i++
+		}
+	})
+
+	b.Run("Decode", func(b *testing.B) {
+		var result benchmarkCity
+		var i uint
+		for b.Loop() {
+			lookupResult := db.LookupOffset(offsets[i%uint(len(offsets))])
+			if err := lookupResult.Decode(&result); err != nil {
+				b.Fatal(err)
+			}
+			i++
+		}
+	})
+}
+
 func BenchmarkTestDatabaseInterfaceLookup(b *testing.B) {
 	db, addresses := openTestDatabaseBenchmark(b)
 
