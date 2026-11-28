@@ -6,6 +6,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -467,6 +468,121 @@ func TestVerifyMetadataRejectsInvalidUTF8(t *testing.T) {
 
 			v := verifier{reader: &Reader{Metadata: metadata}}
 			require.ErrorContains(t, v.verifyMetadata(), tt.errMsg)
+		})
+	}
+}
+
+func TestVerifyChecksRequiredMetadataKeys(t *testing.T) {
+	type field struct {
+		key   string
+		value []byte
+	}
+	encodeString := func(s string) []byte {
+		return append([]byte{0x40 | byte(len(s))}, s...)
+	}
+	standard := func() []field {
+		return []field{
+			{"node_count", []byte{0xc1, 1}},
+			{"record_size", []byte{0xa1, 24}},
+			{"ip_version", []byte{0xa1, 4}},
+			{"binary_format_major_version", []byte{0xa1, 2}},
+			{"binary_format_minor_version", []byte{0xa0}},
+			{"database_type", encodeString("Test")},
+			{
+				"description",
+				append(append([]byte{0xe1}, encodeString("en")...), encodeString("Test")...),
+			},
+			{"languages", append([]byte{1, 4}, encodeString("en")...)},
+			{"build_epoch", []byte{1, 2, 1}},
+		}
+	}
+	without := func(key string) []field {
+		fields := standard()
+		return slices.DeleteFunc(fields, func(f field) bool { return f.key == key })
+	}
+	with := func(key string, value []byte) []field {
+		fields := standard()
+		for i := range fields {
+			if fields[i].key == key {
+				fields[i].value = value
+			}
+		}
+		return fields
+	}
+	encodeMap := func(fields []field) []byte {
+		metadata := []byte{0xe0 | byte(len(fields))}
+		for _, f := range fields {
+			metadata = append(metadata, encodeString(f.key)...)
+			metadata = append(metadata, f.value...)
+		}
+		return metadata
+	}
+	// pointerAfterMap returns a pointer to the first byte after the metadata
+	// map. The map has the same length for each pointer target below 2048.
+	pointerAfterMap := func(key string) []byte {
+		target := len(encodeMap(with(key, []byte{0x20, 0})))
+		return []byte{0x20 | byte(target>>8), byte(target)}
+	}
+
+	tests := []struct {
+		name   string
+		fields []field
+		// after holds the bytes that follow the metadata map.
+		after []byte
+		err   string
+	}{
+		{name: "standard", fields: standard()},
+		{name: "no languages", fields: without("languages")},
+		{
+			name:   "no build_epoch",
+			fields: without("build_epoch"),
+			err:    "metadata does not have the required key build_epoch",
+		},
+		{
+			name:   "no binary_format_minor_version",
+			fields: without("binary_format_minor_version"),
+			err:    "metadata does not have the required key binary_format_minor_version",
+		},
+		{
+			name:   "record_size as Uint32",
+			fields: with("record_size", []byte{0xc1, 24}),
+			err:    "metadata key record_size - Expected: Uint16 Actual: Uint32",
+		},
+		{
+			name:   "pointer to Uint16 record_size",
+			fields: with("record_size", pointerAfterMap("record_size")),
+			after:  []byte{0xa1, 24},
+		},
+		{
+			name:   "pointer to Uint32 record_size",
+			fields: with("record_size", pointerAfterMap("record_size")),
+			after:  []byte{0xc1, 24},
+			err:    "metadata key record_size - Expected: Uint16 Actual: Uint32",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// Both records of the single 24-bit node point to the data record.
+			data := []byte{0, 0, 17, 0, 0, 17}
+			data = append(data, make([]byte, dataSectionSeparatorSize)...)
+			data = append(data, 0x41, 'X')
+			data = append(data, metadataStartMarker...)
+			data = append(data, encodeMap(tt.fields)...)
+			data = append(data, tt.after...)
+
+			// Open does not check for required keys or encoded types.
+			reader, err := OpenBytes(data)
+			require.NoError(t, err)
+			t.Cleanup(func() { require.NoError(t, reader.Close()) })
+
+			err = reader.Verify()
+			if tt.err == "" {
+				require.NoError(t, err)
+				return
+			}
+			var invalidErr InvalidDatabaseError
+			require.ErrorAs(t, err, &invalidErr)
+			require.EqualError(t, err, tt.err)
 		})
 	}
 }

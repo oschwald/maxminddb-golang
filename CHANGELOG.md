@@ -74,6 +74,14 @@
   a database opened. For a repeated field such as `node_count` or
   `record_size`, the reader used the last value. Other readers can use the
   first value, so two readers could read the same file differently.
+- `Reader.Verify()` now rejects a database whose metadata does not have a key
+  that the MaxMind DB specification requires: `binary_format_major_version`,
+  `binary_format_minor_version`, `build_epoch`, `database_type`, `ip_version`,
+  `node_count` or `record_size`. It also rejects a value for one of these keys
+  that is not encoded as the type that the specification requires, such as a
+  `record_size` stored as a 32-bit unsigned integer. Before, `Verify` checked
+  only the decoded values, so it could not tell a key that is not present
+  from a zero value. `Open` and `OpenBytes` are unchanged.
 - `maxminddb-gen` now rejects an `-output` path that the package build would
   not compile: a file outside the current package directory, a file without a
   `.go` extension, a `_test.go` file, a file whose name starts with `.` or

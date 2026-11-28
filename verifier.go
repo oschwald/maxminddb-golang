@@ -95,6 +95,8 @@ func (w *searchTreeWalker) verifyPointer(pointer, bitDepth uint) (uint8, error) 
 //
 // This method validates:
 //   - Metadata section: format versions, required fields, and value constraints.
+//     Each key that the MaxMind DB specification requires must be present,
+//     and its value must have the type that the specification requires.
 //     Values that the metadata map points to can follow the map, so the rest
 //     of the section must be a sequence of valid values. Each metadata pointer
 //     must point to the start of a field.
@@ -143,6 +145,9 @@ func (v *verifier) verifyMetadata() error {
 		}
 		metadataOffset := markerOffset + len(metadataStartMarker)
 		if err := decoder.VerifyMetadata(v.reader.buffer[metadataOffset:]); err != nil {
+			return err
+		}
+		if err := decoder.VerifyMetadataKeys(v.reader.buffer[metadataOffset:]); err != nil {
 			return err
 		}
 	}

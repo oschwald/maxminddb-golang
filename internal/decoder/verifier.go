@@ -39,6 +39,75 @@ func VerifyMetadata(buffer []byte) error {
 	return err
 }
 
+// requiredMetadataKinds holds each metadata key that the MaxMind DB
+// specification requires, with the type that it requires for the value.
+var requiredMetadataKinds = [...]struct {
+	key  string
+	kind Kind
+}{
+	{"binary_format_major_version", KindUint16},
+	{"binary_format_minor_version", KindUint16},
+	{"build_epoch", KindUint64},
+	{"database_type", KindString},
+	{"ip_version", KindUint16},
+	{"node_count", KindUint32},
+	{"record_size", KindUint16},
+}
+
+// VerifyMetadataKeys checks that the metadata map has each key that the
+// MaxMind DB specification requires, and that each value has the type that
+// the specification requires. A value can be a pointer to that type.
+// VerifyMetadata must pass first.
+func VerifyMetadataKeys(buffer []byte) error {
+	d := NewWithoutStringCache(buffer)
+	kind, size, offset, _, err := d.decodeCtrlDataThroughPointer(0)
+	if err != nil {
+		return newDecodingErrorAt(err, 0)
+	}
+	if kind != KindMap {
+		return mmdberrors.NewInvalidDatabaseError("metadata - Expected: Map Actual: %v", kind)
+	}
+
+	var found [len(requiredMetadataKinds)]bool
+	for range size {
+		key, valueOffset, err := d.decodeKey(offset)
+		if err != nil {
+			return newDecodingErrorAt(err, offset)
+		}
+		for i, required := range requiredMetadataKinds {
+			if string(key) != required.key {
+				continue
+			}
+			kind, _, _, _, err := d.decodeCtrlDataThroughPointer(valueOffset)
+			if err != nil {
+				return newDecodingErrorAt(err, valueOffset)
+			}
+			if kind != required.kind {
+				return mmdberrors.NewInvalidDatabaseError(
+					"metadata key %v - Expected: %v Actual: %v",
+					required.key,
+					required.kind,
+					kind,
+				)
+			}
+			found[i] = true
+		}
+		offset, err = d.nextValueOffset(valueOffset, 1)
+		if err != nil {
+			return newDecodingErrorAt(err, valueOffset)
+		}
+	}
+	for i, required := range requiredMetadataKinds {
+		if !found[i] {
+			return mmdberrors.NewInvalidDatabaseError(
+				"metadata does not have the required key %v",
+				required.key,
+			)
+		}
+	}
+	return nil
+}
+
 // VerifyDataSection verifies the data section against the provided
 // offsets from the tree. Each top-level value must be a search-tree target.
 // A target can also be the start of a field nested in a top-level value.
