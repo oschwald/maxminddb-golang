@@ -102,6 +102,9 @@ func (w *searchTreeWalker) verifyPointer(pointer, bitDepth uint) (uint8, error) 
 //   - Data section: verifies all data records referenced by the search tree.
 //     A search-tree record can point to a top-level value or to a field
 //     nested in one. Each data pointer must point to the start of a field.
+//     The search tree must point to the start of every top-level value.
+//     The specification allows a top-level value that only a data pointer
+//     reaches. Verify rejects such a database.
 //
 // The verifier is stricter than the MaxMind DB specification and may return
 // errors on some databases that are still readable by normal operations.
