@@ -11,6 +11,8 @@ import (
 	"unicode/utf8"
 )
 
+const key = "maxminddb"
+
 // Options is the parsed form of a maxminddb struct tag value.
 type Options struct {
 	Name       string
@@ -18,6 +20,72 @@ type Options struct {
 	HasName    bool
 	HasMaxSize bool
 	Ignored    bool
+}
+
+// Lookup returns the unquoted value of the maxminddb key in a raw struct
+// tag. The bool reports whether the tag has the key. Unlike
+// reflect.StructTag.Lookup, it returns an error for a malformed maxminddb
+// pair, and it skips a malformed pair that has another key.
+func Lookup(raw string) (string, bool, error) {
+	for raw != "" {
+		i := 0
+		for i < len(raw) && raw[i] == ' ' {
+			i++
+		}
+		raw = raw[i:]
+		if raw == "" {
+			break
+		}
+
+		i = 0
+		for i < len(raw) && raw[i] > ' ' && raw[i] != ':' && raw[i] != '"' && raw[i] != 0x7f {
+			i++
+		}
+		if i == 0 || i+1 >= len(raw) || raw[i] != ':' || raw[i+1] != '"' {
+			if raw[:i] == key {
+				return "", false, errors.New("malformed maxminddb struct tag")
+			}
+			next := strings.IndexByte(raw, ' ')
+			if next < 0 {
+				break
+			}
+			raw = raw[next+1:]
+			continue
+		}
+		name := raw[:i]
+		raw = raw[i+1:]
+
+		i = 1
+		for i < len(raw) && raw[i] != '"' {
+			if raw[i] == '\\' {
+				i++
+			}
+			i++
+		}
+		if i >= len(raw) {
+			if name == key {
+				return "", false, errors.New("unterminated maxminddb struct tag")
+			}
+			break
+		}
+		quotedValue := raw[:i+1]
+		raw = raw[i+1:]
+		if name != key {
+			continue
+		}
+		if !utf8.ValidString(quotedValue) {
+			return "", false, errors.New("invalid UTF-8 maxminddb struct tag")
+		}
+		value, err := strconv.Unquote(quotedValue)
+		if err != nil {
+			return "", false, fmt.Errorf("invalid maxminddb struct tag: %w", err)
+		}
+		if !utf8.ValidString(value) {
+			return "", false, errors.New("invalid UTF-8 maxminddb struct tag")
+		}
+		return value, true, nil
+	}
+	return "", false, nil
 }
 
 // Parse parses a maxminddb struct tag value. Its comma-separated name and
