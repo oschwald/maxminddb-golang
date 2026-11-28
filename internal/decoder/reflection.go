@@ -1878,10 +1878,11 @@ func (d *ReflectionDecoder) decodeStructWithFields(
 		fieldValue := addressableValue{
 			Value: result.Field(fieldInfo.index0),
 		}
+		// The outermost embedded pointer that this field allocated.
+		var newEmbedded reflect.Value
 		if len(fieldInfo.index) != 0 {
-			fieldValue, err = d.resolveEmbeddedStructField(
+			fieldValue, newEmbedded, err = d.resolveEmbeddedStructField(
 				offset,
-				result,
 				fieldValue,
 				fieldInfo,
 				key,
@@ -1961,21 +1962,29 @@ func (d *ReflectionDecoder) decodeStructWithFields(
 			offset, err = d.decodeValueSkipUnmarshaler(offset, fieldValue, depth)
 		}
 		if err != nil {
+			// Reset an embedded pointer that this field allocated.
+			if newEmbedded.IsValid() && !keepsEmbeddedPointers(err) {
+				newEmbedded.SetZero()
+			}
 			return 0, mmdberrors.PrependPath(err, string(key))
 		}
 	}
 	return offset, nil
 }
 
+// resolveEmbeddedStructField returns the outermost embedded pointer that it
+// allocated, so the caller can reset the pointer if the field decode fails.
+// That value is invalid if resolveEmbeddedStructField allocated no pointer.
 func (d *ReflectionDecoder) resolveEmbeddedStructField(
 	offset uint,
-	result addressableValue,
 	fieldValue addressableValue,
 	fieldInfo *fieldInfo,
 	key []byte,
-) (addressableValue, error) {
+) (addressableValue, reflect.Value, error) {
+	var newEmbedded reflect.Value
 	// Defer uncommon embedded-pointer initialization until the field is
 	// actually needed. For maxsize fields, validate before that allocation.
+	embedded := fieldValue
 	fieldValue = fieldValue.fieldByIndexSlow(fieldInfo.index, false)
 	if !fieldValue.IsValid() {
 		if fieldInfo.dispatch == dispatchMaxSize {
@@ -1984,16 +1993,17 @@ func (d *ReflectionDecoder) resolveEmbeddedStructField(
 				offset:  offset,
 			}).CheckMaxSize(fieldInfo.maxSizeKinds, fieldInfo.maxSize)
 			if err != nil {
-				return addressableValue{}, mmdberrors.PrependPath(err, string(key))
+				return addressableValue{}, reflect.Value{}, mmdberrors.PrependPath(err, string(key))
 			}
 		}
-		fieldValue = result.fieldByIndex(fieldInfo.index0, fieldInfo.index, true)
+		fieldValue, newEmbedded = embedded.fieldByIndexAlloc(fieldInfo.index)
 	}
 	if !fieldValue.IsValid() {
-		// The only pointer that fieldByIndex cannot allocate is an embedded
-		// pointer to an unexported struct. It is the first nil pointer that
-		// remains on the path.
-		pointer := result.Field(fieldInfo.index0)
+		// The only pointer that fieldByIndexAlloc cannot allocate is an
+		// embedded pointer to an unexported struct. It is the first nil pointer
+		// that remains on the path. The caller keeps the exported pointers
+		// that fieldByIndexAlloc allocated above it. See keepsEmbeddedPointers.
+		pointer := embedded.Value
 		for _, i := range fieldInfo.index {
 			if pointer.Kind() == reflect.Pointer {
 				if pointer.IsNil() {
@@ -2003,16 +2013,35 @@ func (d *ReflectionDecoder) resolveEmbeddedStructField(
 			}
 			pointer = pointer.Field(i)
 		}
-		return addressableValue{}, mmdberrors.PrependPath(
+		return addressableValue{}, reflect.Value{}, mmdberrors.PrependPath(
 			unsettableEmbeddedPointerError(pointer.Type().Elem()),
 			string(key),
 		)
 	}
-	return fieldValue, nil
+	return fieldValue, newEmbedded, nil
 }
 
 func unsettableEmbeddedPointerError(structType reflect.Type) error {
-	return fmt.Errorf("cannot set embedded pointer to unexported struct type %s", structType)
+	return embeddedPointerError{structType: structType}
+}
+
+// embeddedPointerError is the error for a nil embedded pointer to an
+// unexported struct, which reflection cannot set.
+type embeddedPointerError struct {
+	structType reflect.Type
+}
+
+func (e embeddedPointerError) Error() string {
+	return fmt.Sprintf("cannot set embedded pointer to unexported struct type %s", e.structType)
+}
+
+// keepsEmbeddedPointers reports whether a failed field decode keeps the
+// embedded pointers that it allocated. As in encoding/json/v2, the error for
+// a nil embedded pointer to an unexported struct keeps the exported pointers
+// above it, whether or not the embedded field has a name tag.
+func keepsEmbeddedPointers(err error) bool {
+	var target embeddedPointerError
+	return errors.As(err, &target)
 }
 
 func (d *ReflectionDecoder) skipStructFieldValue(offset uint) (uint, error) {
@@ -3431,24 +3460,6 @@ func (d *ReflectionDecoder) decodeAny(
 	return err
 }
 
-// fieldByIndex efficiently accesses a field by its index path,
-// initializing embedded pointers as needed.
-func (av addressableValue) fieldByIndex(
-	index0 int,
-	remainingIndex []int,
-	mayAlloc bool,
-) addressableValue {
-	// First field access (optimized with no bounds check)
-	av = addressableValue{Value: av.Field(index0)}
-
-	// Handle remaining indices if any
-	if len(remainingIndex) > 0 {
-		return av.fieldByIndexSlow(remainingIndex, mayAlloc)
-	}
-
-	return av
-}
-
 func (av addressableValue) fieldByIndexSlow(
 	remainingIndex []int,
 	mayAlloc bool,
@@ -3461,6 +3472,26 @@ func (av addressableValue) fieldByIndexSlow(
 		av = addressableValue{Value: av.Field(i)}
 	}
 	return av
+}
+
+// fieldByIndexAlloc walks the same path as fieldByIndexSlow and initializes
+// nil embedded pointers. It also returns the first pointer that it
+// initialized, or an invalid value if it initialized none.
+func (av addressableValue) fieldByIndexAlloc(
+	remainingIndex []int,
+) (addressableValue, reflect.Value) {
+	var first reflect.Value
+	for _, i := range remainingIndex {
+		if !first.IsValid() && av.Kind() == reflect.Pointer && av.IsNil() && av.CanSet() {
+			first = av.Value
+		}
+		av = av.indirect(true)
+		if !av.IsValid() {
+			return av, first
+		}
+		av = addressableValue{Value: av.Field(i)}
+	}
+	return av, first
 }
 
 // indirect handles pointer dereferencing and initialization.

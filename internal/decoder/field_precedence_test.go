@@ -745,3 +745,84 @@ func TestUnexportedEmbeddedPointer(t *testing.T) {
 		assert.Equal(t, "x", got.S)
 	})
 }
+
+func TestEmbeddedPointerResetOnFieldError(t *testing.T) {
+	type Embedded struct {
+		First  uint32 `maxminddb:"first"`
+		Second uint32 `maxminddb:"second"`
+	}
+	type Record struct {
+		*Embedded
+	}
+
+	// {first: "x"}. A string does not decode into uint32.
+	firstFails := []byte{0xe1, 0x45, 'f', 'i', 'r', 's', 't', 0x41, 'x'}
+
+	var got Record
+	d := New(firstFails)
+	require.Error(t, d.Decode(0, &got))
+	require.Nil(t, got.Embedded, "a failed field decode must not leave a new embedded pointer")
+
+	// {first: 7, second: "x"}. The first field keeps the pointer that it set.
+	got = Record{}
+	d = New([]byte{
+		0xe2,
+		0x45, 'f', 'i', 'r', 's', 't', 0xc1, 7,
+		0x46, 's', 'e', 'c', 'o', 'n', 'd', 0x41, 'x',
+	})
+	require.Error(t, d.Decode(0, &got))
+	require.NotNil(t, got.Embedded)
+	require.Equal(t, uint32(7), got.First)
+
+	// A pointer that the caller set stays.
+	existing := &Embedded{Second: 3}
+	got = Record{Embedded: existing}
+	d = New(firstFails)
+	require.Error(t, d.Decode(0, &got))
+	require.Same(t, existing, got.Embedded)
+
+	// With 2 levels, the decoder resets the outermost pointer that it set.
+	type Outer struct {
+		*Embedded
+	}
+	type Deep struct {
+		*Outer
+	}
+	var deep Deep
+	d = New(firstFails)
+	require.Error(t, d.Decode(0, &deep))
+	require.Nil(t, deep.Outer)
+
+	outer := &Outer{}
+	deep = Deep{Outer: outer}
+	d = New(firstFails)
+	require.Error(t, d.Decode(0, &deep))
+	require.Same(t, outer, deep.Outer)
+	require.Nil(t, outer.Embedded)
+
+	// The error for a nil embedded pointer to an unexported struct keeps the
+	// exported pointer above it, with or without a name tag on the embed.
+	type TaggedParent struct {
+		*unexportedEmbeddedPointerTarget `maxminddb:"e"`
+	}
+	var tagged struct {
+		*TaggedParent
+	}
+	// {e: {s: "x"}}
+	d = New([]byte{0xe1, 0x41, 'e', 0xe1, 0x41, 's', 0x41, 'x'})
+	require.EqualError(
+		t,
+		d.Decode(0, &tagged),
+		"at offset 0, path /e: cannot set embedded pointer to unexported struct type "+
+			"decoder.unexportedEmbeddedPointerTarget",
+	)
+	require.NotNil(t, tagged.TaggedParent)
+
+	var promoted struct {
+		*UnexportedEmbeddedPointerParent
+	}
+	// {s: "x"}
+	d = New([]byte{0xe1, 0x41, 's', 0x41, 'x'})
+	require.Error(t, d.Decode(0, &promoted))
+	require.NotNil(t, promoted.UnexportedEmbeddedPointerParent)
+}
