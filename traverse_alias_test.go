@@ -1,6 +1,7 @@
 package maxminddb
 
 import (
+	"fmt"
 	"net/netip"
 	"testing"
 
@@ -92,4 +93,94 @@ func TestNetworksSharingIPv6DataRecord(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestNetworksWithinSkipsAliasesBelowAliasRoot(t *testing.T) {
+	for _, recordSize := range []uint{24, 28, 32} {
+		t.Run(fmt.Sprintf("record size %d", recordSize), func(t *testing.T) {
+			reader, err := Open(
+				testFile(fmt.Sprintf("MaxMind-DB-test-mixed-%d.mmdb", recordSize)),
+			)
+			require.NoError(t, err)
+			t.Cleanup(func() { require.NoError(t, reader.Close()) })
+
+			count := func(t *testing.T, prefix string, options ...NetworksOption) int {
+				t.Helper()
+				n := 0
+				networks := reader.NetworksWithin(netip.MustParsePrefix(prefix), options...)
+				for result := range networks {
+					require.NoError(t, result.Err())
+					n++
+				}
+				return n
+			}
+
+			for _, test := range []struct {
+				prefix  string
+				aliased int
+			}{
+				{"2002::/16", 6},
+				{"2002:100::/24", 6},
+				{"2002:101:101::/48", 1},
+				{"::ffff:0:0/96", 6},
+				{"::ffff:1.0.0.0/104", 6},
+				{"::ffff:1.1.1.1/128", 1},
+				{"2001::/32", 6},
+				{"2001:0:100::/40", 6},
+			} {
+				t.Run(test.prefix, func(t *testing.T) {
+					assert.Zero(t, count(t, test.prefix))
+					assert.Zero(t, count(t, test.prefix, IncludeNetworksWithoutData()))
+					assert.Equal(t, test.aliased, count(t, test.prefix, IncludeAliasedNetworks()))
+				})
+			}
+
+			// The IPv4 subtree and the IPv6 networks outside the aliases stay visible.
+			assert.Equal(t, 6, count(t, "1.0.0.0/8"))
+			assert.Equal(t, 6, count(t, "::1.0.0.0/104"))
+			assert.Equal(t, 1, count(t, "::1:ffff:ffff/128"))
+
+			// An IPv6 prefix inside ::/96 selects part of the IPv4 subtree.
+			assert.Equal(t, 1, count(t, "::1.1.1.1/128"))
+			assert.Zero(t, count(t, "::255.255.255.0/120"))
+
+			// The search for a prefix outside the aliases ends at an empty record.
+			assert.Zero(t, count(t, "ffff::/16"))
+			assert.Equal(t, 1, count(t, "ffff::/16", IncludeNetworksWithoutData()))
+
+			// The search reaches a record outside the aliases above the depth of
+			// the prefix.
+			for result := range reader.NetworksWithin(netip.MustParsePrefix("::2:0:1/128")) {
+				require.NoError(t, result.Err())
+				assert.Equal(t, "::2:0:0/122", result.Prefix().String())
+			}
+			assert.Equal(t, 1, count(t, "::2:0:1/128"))
+		})
+	}
+}
+
+func TestStartNodeSkippingAliasesInvalidTree(t *testing.T) {
+	ip := netip.MustParseAddr("2002::")
+	for _, recordSize := range []uint{24, 28, 32} {
+		t.Run(fmt.Sprintf("short buffer, record size %d", recordSize), func(t *testing.T) {
+			// The buffer is one byte too short for the single node.
+			r := &Reader{
+				buffer:    make([]byte, recordSize/4-1),
+				Metadata:  Metadata{NodeCount: 1, RecordSize: recordSize},
+				ipv4Start: 1,
+			}
+			_, _, err := r.startNodeSkippingAliases(ip, 16)
+			require.ErrorContains(t, err, "bounds check failed during tree traversal")
+		})
+	}
+
+	t.Run("unsupported record size", func(t *testing.T) {
+		r := &Reader{
+			buffer:    make([]byte, 8),
+			Metadata:  Metadata{NodeCount: 1, RecordSize: 20},
+			ipv4Start: 1,
+		}
+		_, _, err := r.startNodeSkippingAliases(ip, 16)
+		require.EqualError(t, err, "unsupported record size: 20")
+	})
 }
