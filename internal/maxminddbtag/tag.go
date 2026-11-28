@@ -90,7 +90,9 @@ func Lookup(raw string) (string, bool, error) {
 
 // Parse parses a maxminddb struct tag value. Its comma-separated name and
 // option grammar follows encoding/json/v2. Unknown options are ignored so
-// future versions can add options without breaking older decoders.
+// future versions can add options without breaking older decoders. Unlike
+// encoding/json/v2, Parse accepts a single-quoted option that does not
+// start with a letter or '_', such as '123', and ignores it as unknown.
 //
 //nolint:nestif // Quoted names and ordinary names share the initial token dispatch.
 func Parse(tag string) (Options, error) {
@@ -149,7 +151,10 @@ func Parse(tag string) (Options, error) {
 		}
 		rawOption := tag[:n]
 		tag = tag[n:]
-		if rawOption[0] == '\'' && strings.TrimFunc(option, isLetterOrDigit) == "" {
+		// The unquoted form is an option only if it starts as an identifier.
+		first, _ := utf8.DecodeRuneInString(option)
+		if rawOption[0] == '\'' && (first == '_' || unicode.IsLetter(first)) &&
+			strings.TrimFunc(option, isLetterOrDigit) == "" {
 			return out, fmt.Errorf(
 				"unnecessarily quoted appearance of %q option; specify %q instead",
 				rawOption,
@@ -253,6 +258,10 @@ func consumeOption(in string) (string, int, error) {
 				value, err := strconv.Unquote(string(quoted))
 				if err != nil {
 					return in[:i], i, fmt.Errorf("invalid single-quoted string: %s", in[:n])
+				}
+				// An escape such as \xff can produce invalid UTF-8.
+				if !utf8.ValidString(value) {
+					return in[:i], i, errors.New("must be valid UTF-8")
 				}
 				return value, n, nil
 			default:

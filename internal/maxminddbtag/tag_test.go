@@ -127,6 +127,28 @@ func TestParse(t *testing.T) {
 		{name: "underscore spelling", tag: "items,max_size:2", wantErr: "specify \"maxsize\""},
 		{name: "capital spelling", tag: "items,MaxSize:2", wantErr: "specify \"maxsize\""},
 		{name: "quoted option", tag: "items,'maxsize':2", wantErr: "unnecessarily quoted"},
+		{
+			name: "quoted digit option",
+			tag:  "items,'123',maxsize:2",
+			want: Options{Name: "items", HasName: true, MaxSize: 2, HasMaxSize: true},
+		},
+		{
+			name: "quoted empty option",
+			tag:  "items,'',maxsize:2",
+			want: Options{Name: "items", HasName: true, MaxSize: 2, HasMaxSize: true},
+		},
+		{
+			name:    "invalid UTF-8 from unknown option value escape",
+			tag:     `items,future:'\xff'`,
+			wantErr: "must be valid UTF-8",
+		},
+		{name: "invalid UTF-8", tag: "items\xff", wantErr: "must be valid UTF-8"},
+		{name: "invalid UTF-8 from name escape", tag: `'\xff'`, wantErr: "must be valid UTF-8"},
+		{
+			name:    "invalid UTF-8 from option escape",
+			tag:     `items,'\xff'`,
+			wantErr: "must be valid UTF-8",
+		},
 		{name: "equals separator", tag: "items,maxsize=2", wantErr: "missing value"},
 		{name: "missing value", tag: "items,maxsize:", wantErr: "missing value"},
 		{name: "negative value", tag: "items,maxsize:-1", wantErr: "invalid value"},
