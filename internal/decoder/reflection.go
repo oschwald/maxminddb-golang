@@ -2057,7 +2057,10 @@ func (d *ReflectionDecoder) decodeValueMaxSize(
 			"exceeded maximum data structure depth; database is likely corrupt",
 		)
 	}
-	if result.Kind() == reflect.String && expected == NewKindSet(KindString) {
+	// Leave the depth boundary to the general decoder, as tryFastDecodeString
+	// does. The string read follows a database pointer without a depth check.
+	if result.Kind() == reflect.String && expected == NewKindSet(KindString) &&
+		fastPathDepthOK(depth, true) {
 		cursor := Cursor{
 			decoder: &d.DataDecoder,
 			offset:  offset,

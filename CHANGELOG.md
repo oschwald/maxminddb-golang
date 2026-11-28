@@ -119,6 +119,9 @@
   them.
 - A failed decode into a `uintptr` no longer changes the destination. Before,
   the decoder stored the offset and then returned the error.
+- Reflection decoding now rejects a database pointer at depth 512 for a
+  `string` field with a `maxsize` tag, as it does for a `string` field
+  without the tag.
 - Fixed a panic when `Close` is called on a zero-value `Reader`.
 - `Networks`, `NetworksWithin` and `Verify` now report a "cannot call ... on a
   closed database" error for a closed or zero-value `Reader`, as `Lookup`
