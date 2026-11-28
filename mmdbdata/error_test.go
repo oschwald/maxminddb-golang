@@ -38,6 +38,26 @@ func TestNormalizeUnmarshalErrorLeavesNestedMismatchAlone(t *testing.T) {
 	require.NotErrorAs(t, normalized, &typeError)
 }
 
+func TestNormalizeUnmarshalErrorReportsKindName(t *testing.T) {
+	decoder := NewDecoder([]byte{0x41, 's'}, 0)
+	_, err := decoder.ReadUint16()
+	require.Error(t, err)
+
+	require.EqualError(
+		t,
+		NormalizeUnmarshalError[uint16](err),
+		"at offset 0: maxminddb: cannot unmarshal String into type uint16",
+	)
+
+	var contextError mmdberrors.ContextualError
+	require.ErrorAs(t, err, &contextError)
+	require.EqualError(
+		t,
+		NormalizeUnmarshalError[uint16](contextError.Err),
+		"maxminddb: cannot unmarshal String into type uint16",
+	)
+}
+
 func TestNewUnmarshalTypeError(t *testing.T) {
 	err := NewUnmarshalTypeError[uint8](uint64(256))
 	var typeError mmdberrors.UnmarshalTypeError

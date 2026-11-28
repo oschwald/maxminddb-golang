@@ -31,13 +31,16 @@ func NewUnmarshalTypeError[T any](value any) error {
 func NormalizeUnmarshalError[T any](err error) error {
 	switch direct := err.(type) { //nolint:errorlint // Only direct mismatches are normalized.
 	case UnexpectedKindError:
-		return NewUnmarshalTypeError[T](direct.Actual)
+		return mmdberrors.NewUnmarshalTypeStrError(direct.Actual.String(), reflect.TypeFor[T]())
 	case mmdberrors.ContextualError:
 		mismatch, ok := direct.Err.(UnexpectedKindError) //nolint:errorlint // Preserve nested chains.
 		if !ok {
 			return err
 		}
-		direct.Err = NewUnmarshalTypeError[T](mismatch.Actual)
+		direct.Err = mmdberrors.NewUnmarshalTypeStrError(
+			mismatch.Actual.String(),
+			reflect.TypeFor[T](),
+		)
 		return direct
 	default:
 		return err
