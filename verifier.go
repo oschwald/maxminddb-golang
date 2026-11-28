@@ -2,6 +2,7 @@ package maxminddb
 
 import (
 	"bytes"
+	"errors"
 	"runtime"
 	"unicode/utf8"
 
@@ -121,6 +122,9 @@ func (w *searchTreeWalker) verifyPointer(pointer, bitDepth uint) (uint8, error) 
 // slice remains unchanged.
 // The method is thread-safe and can be called on an active Reader.
 func (r *Reader) Verify() error {
+	if r.buffer == nil {
+		return errors.New("cannot call Verify on a closed database")
+	}
 	v := verifier{r}
 	if err := v.verifyMetadata(); err != nil {
 		return err

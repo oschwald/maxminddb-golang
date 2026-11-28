@@ -1107,6 +1107,57 @@ func TestCloseZeroValueReader(t *testing.T) {
 	require.NoError(t, reader.Close())
 }
 
+func TestNetworksAndVerifyOnClosedDatabase(t *testing.T) {
+	closed, err := Open(testFile("MaxMind-DB-test-decoder.mmdb"))
+	require.NoError(t, err)
+	require.NoError(t, closed.Close())
+
+	data, err := os.ReadFile(testFile("MaxMind-DB-test-decoder.mmdb"))
+	require.NoError(t, err)
+	closedBytes, err := OpenBytes(data)
+	require.NoError(t, err)
+	require.NoError(t, closedBytes.Close())
+
+	readers := map[string]*Reader{
+		"closed":           closed,
+		"closed OpenBytes": closedBytes,
+		"zero value":       {},
+	}
+	for name, reader := range readers {
+		t.Run(name, func(t *testing.T) {
+			var errs []error
+			for result := range reader.Networks() {
+				errs = append(errs, result.Err())
+			}
+			require.Len(t, errs, 1)
+			require.EqualError(t, errs[0], "cannot call NetworksWithin on a closed database")
+
+			errs = nil
+			for result := range reader.NetworksWithin(netip.MustParsePrefix("::/0")) {
+				errs = append(errs, result.Err())
+			}
+			require.Len(t, errs, 1)
+			require.EqualError(t, errs[0], "cannot call NetworksWithin on a closed database")
+
+			require.EqualError(t, reader.Verify(), "cannot call Verify on a closed database")
+		})
+	}
+
+	t.Run("closed after iterator creation", func(t *testing.T) {
+		reader, err := Open(testFile("MaxMind-DB-test-decoder.mmdb"))
+		require.NoError(t, err)
+		seq := reader.Networks()
+		require.NoError(t, reader.Close())
+
+		var errs []error
+		for result := range seq {
+			errs = append(errs, result.Err())
+		}
+		require.Len(t, errs, 1)
+		require.EqualError(t, errs[0], "cannot call NetworksWithin on a closed database")
+	})
+}
+
 func TestLookupRejectsInvalidAddress(t *testing.T) {
 	for _, recordSize := range []uint{24, 28, 32} {
 		t.Run(fmt.Sprintf("%d-bit", recordSize), func(t *testing.T) {

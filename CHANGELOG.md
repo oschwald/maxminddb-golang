@@ -103,6 +103,13 @@
   allocation of a map or slice with 1,024 or more entries also still rejects
   them.
 - Fixed a panic when `Close` is called on a zero-value `Reader`.
+- `Networks`, `NetworksWithin` and `Verify` now report a "cannot call ... on a
+  closed database" error for a closed or zero-value `Reader`, as `Lookup`
+  does. `Verify` returns the error. The `Networks` and `NetworksWithin`
+  iterators yield one `Result` with the error when iteration starts, and
+  `Networks` reports the error as a call to `NetworksWithin`. Before, these
+  methods gave errors that looked like database corruption, such as "bounds
+  check failed during tree traversal".
 
 ## 2.9.1 - 2026-11-15
 
