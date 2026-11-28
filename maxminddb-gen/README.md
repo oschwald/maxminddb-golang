@@ -35,14 +35,16 @@ The default output name is derived from the source
 filename: a directive in `models.go` writes `models_maxminddb.go`. Recognized
 build suffixes remain at the end, so `models_linux.go` writes
 `models_maxminddb_linux.go`. Source build constraints are reproduced in the
-generated file. Generation loads the package using the current `GOOS`, `GOARCH`,
-and build tags, so every constrained input must be selected by that environment.
+generated file. An input that imports `"C"` adds a `cgo` constraint, because
+the Go build compiles such a file only when cgo is enabled. Generation loads
+the package using the current `GOOS`, `GOARCH`, and build tags, so every
+constrained input must be selected by that environment.
 Use `-output` to override the default. The output must be a `.go` file in the
 current package directory that the current build compiles, so it cannot end in
 `_test.go`, start with `.` or `_`, or carry a `GOOS` or `GOARCH` suffix that
 the current environment does not select. Multiple input files may be passed when
-`-output` is set; their explicit and filename constraints are combined with
-`&&` on the shared output.
+`-output` is set; their explicit, filename, and cgo constraints are combined
+with `&&` on the shared output.
 
 The generator ignores prior `maxminddb-gen` files while analyzing the package,
 so multiple per-file directives produce the same output regardless of their

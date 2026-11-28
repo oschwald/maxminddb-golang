@@ -1872,6 +1872,68 @@ func TestRunCombinesLegacyMultipleFileBuildConstraints(t *testing.T) {
 	)
 }
 
+func TestDiscoverTargetsAddsCgoConstraintForCgoInput(t *testing.T) {
+	const cgoSource = "package fixture\n\nimport \"C\"\n\ntype Record struct{ Name string }\n"
+	t.Chdir(newTestModule(t, cgoSource))
+
+	for _, tt := range []struct {
+		name   string
+		source string
+		want   string
+	}{
+		{name: "no explicit constraint", source: cgoSource, want: "cgo"},
+		{
+			name:   "explicit cgo constraint",
+			source: "//go:build cgo\n\n" + cgoSource,
+			want:   "cgo",
+		},
+		{
+			name:   "other explicit constraint",
+			source: "//go:build !maxminddb_generator_excluded\n\n" + cgoSource,
+			want:   "(!maxminddb_generator_excluded) && (cgo)",
+		},
+		{
+			name:   "raw string import path",
+			source: "package fixture\n\nimport `C`\n\ntype Record struct{ Name string }\n",
+			want:   "cgo",
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			require.NoError(t, os.WriteFile("model.go", []byte(tt.source), 0o600))
+			request, err := discoverTargets([]string{"model.go"}, "")
+			require.NoError(t, err)
+			require.Equal(t, tt.want, request.buildConstraint)
+		})
+	}
+}
+
+func TestRunAddsCgoConstraintForCgoInput(t *testing.T) {
+	command := exec.CommandContext(context.Background(), "go", "env", "CGO_ENABLED")
+	cgoEnabled, err := command.Output()
+	require.NoError(t, err)
+	if strings.TrimSpace(string(cgoEnabled)) != "1" {
+		t.Skip("cgo is disabled, so the package load drops the cgo input file")
+	}
+
+	dir := newTestModule(
+		t,
+		"package fixture\n\nimport \"C\"\n\ntype Record struct{ Name string }\n",
+	)
+	require.NoError(t, os.WriteFile(
+		filepath.Join(dir, "common.go"),
+		[]byte("package fixture\n"),
+		0o600,
+	))
+	t.Chdir(dir)
+
+	require.NoError(t, run([]string{"model.go"}))
+	generated, err := os.ReadFile("model_maxminddb.go")
+	require.NoError(t, err)
+	require.Contains(t, string(generated), "//go:build cgo\n")
+	testGeneratedPackageWithEnv(t, "CGO_ENABLED=1")
+	testGeneratedPackageWithEnv(t, "CGO_ENABLED=0")
+}
+
 func TestSplitBuildSuffix(t *testing.T) {
 	tests := []struct {
 		input      string
