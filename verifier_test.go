@@ -282,6 +282,32 @@ func TestVerifyAcceptsNestedRecordTarget(t *testing.T) {
 	require.NoError(t, reader.Verify())
 }
 
+// TestVerifyRejectsValueOnlyDataPointerReaches uses a database with one
+// 24-bit node. Both records point to {"a": pointer to 0} at data offset 2.
+// Only the data pointer reaches "x" at offset 0. The specification allows
+// this and Lookup decodes it, but Verify rejects it.
+func TestVerifyRejectsValueOnlyDataPointerReaches(t *testing.T) {
+	data, err := hex.DecodeString(
+		"000013000013000000000000000000000000000000004178e141612000abcdef4d61" +
+			"784d696e642e636f6de84a6e6f64655f636f756e74c1014b7265636f72645f7369" +
+			"7a65a1184a69705f76657273696f6ea1044d64617461626173655f74797065524e" +
+			"65737465642d76616c75652d726570726f5b62696e6172795f666f726d61745f6d" +
+			"616a6f725f76657273696f6ea1025b62696e6172795f666f726d61745f6d696e6f" +
+			"725f76657273696f6ea04b6275696c645f65706f636801027b4b64657363726970" +
+			"74696f6ee142656e4c4e65737465642076616c7565",
+	)
+	require.NoError(t, err)
+	reader, err := OpenBytes(data)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, reader.Close()) })
+
+	var value any
+	require.NoError(t, reader.Lookup(netip.MustParseAddr("1.2.3.4")).Decode(&value))
+	assert.Equal(t, map[string]any{"a": "x"}, value)
+
+	require.ErrorContains(t, reader.Verify(), "that the search tree does not point to")
+}
+
 func TestVerifyOnTestDatabases(t *testing.T) {
 	// Every database in testdata/test-data must pass Verify except the ones
 	// below, whose error must still contain the listed text. A new upstream
