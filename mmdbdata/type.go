@@ -75,6 +75,13 @@ type Decoder = decoder.Decoder
 // should bound recursion, iteration, repeated pointer targets, allocation, and
 // produced string or byte payloads.
 //
+// A cursor applies two limits of its own to a large map or slice, which is one
+// with 1,024 or more values, counting each map key and each map value. Map,
+// MapReader.Size and SliceCursor.Size walk the contents of a large container
+// before they report its size. They return an error if pointers make the walk
+// visit more than 32,768 container values, or if more than 32 large maps or
+// slices are nested in each other inside the container.
+//
 // Cursor provides these operations:
 //
 //	func (Cursor) Offset() (uint, error)

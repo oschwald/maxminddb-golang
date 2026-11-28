@@ -209,6 +209,13 @@ is not trusted, an implementation should use one aggregate per-record work
 budget across nested calls. The budget should cover recursion, collection
 entries, repeated pointer targets, and produced string or byte payloads; the
 reflection decoder's expansion guard is not applied inside custom callbacks.
+A cursor does limit a map or array of 1,024 or more values, counting each map
+key and each map value. Before `Cursor.Map`, `MapReader.Size` or
+`SliceCursor.Size` reports the size, a check walks the contents. It returns an
+error if pointers make the walk visit more than 32,768 container values, or if
+more than 32 maps or arrays of 1,024 or more values are nested directly in each
+other, with no pointer between them, inside the checked one. A container
+reached through a pointer counts toward the 32,768-value allowance instead.
 
 ```go
 type Label string

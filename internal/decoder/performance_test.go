@@ -465,6 +465,47 @@ func BenchmarkCursorOpenSmallContainers(b *testing.B) {
 	})
 }
 
+// BenchmarkCursorLargeContainerPreflight measures the structural preflight
+// that Cursor.Map and SliceCursor.Size run on a container of 1,024 or more
+// values.
+func BenchmarkCursorLargeContainerPreflight(b *testing.B) {
+	maps := []struct {
+		name string
+		data []byte
+	}{
+		{name: "map/bools", data: cursorMapBoundaryData(512)},
+		{name: "map/nested", data: cursorContainerOf(KindMap, 512, uint16Array(60))},
+	}
+	for _, bm := range maps {
+		b.Run(bm.name, func(b *testing.B) {
+			decoder := NewDecoder(NewDataDecoder(bm.data), 0)
+			b.ReportAllocs()
+			for b.Loop() {
+				entries, err := decoder.Cursor().Map()
+				if err != nil {
+					b.Fatal(err)
+				}
+				cursorSizeSink = entries.Size()
+			}
+		})
+	}
+
+	b.Run("slice/uint16", func(b *testing.B) {
+		decoder := NewDecoder(NewDataDecoder(uint16Array(1024)), 0)
+		b.ReportAllocs()
+		for b.Loop() {
+			values, err := decoder.Cursor().Slice()
+			if err != nil {
+				b.Fatal(err)
+			}
+			cursorSizeSink, err = values.Size()
+			if err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
+}
+
 func BenchmarkCursorIterateSmallContainers(b *testing.B) {
 	b.Run("map", func(b *testing.B) {
 		decoder := NewDecoder(NewDataDecoder([]byte{0xe1, 0x41, 'a', 0x00, 0x07}), 0)

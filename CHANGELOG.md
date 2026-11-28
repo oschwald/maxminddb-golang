@@ -60,6 +60,17 @@
   `big.Int` with a name tag. Before, the value form of that field panicked.
   A pointer that the caller set and a value embed do not avoid this error. Use
   an exported field of type `big.Int` or `*big.Int`.
+- Fixed `Cursor.Map`, `MapReader.Size` and `SliceCursor.Size` in `mmdbdata`
+  rejecting a valid map or array of 1,024 or more values, counting each map
+  key and each map value, when the containers nested in it hold more than
+  32,768 values. The error was "exceeded maximum decoded record size". The
+  check that runs before allocation now counts only the containers that it
+  reaches through a pointer. It still rejects a record whose pointers make it
+  visit more than 32,768 container values. It also rejects a record with more
+  than 32 maps or arrays of 1,024 or more values nested directly in each
+  other, with no pointer between them, inside the checked map or array. A
+  container that the check reaches through a pointer does not count toward
+  this limit. It counts toward the 32,768-value allowance instead.
 - `Open` and `OpenBytes` now return an `InvalidDatabaseError` for a database
   whose metadata has a `binary_format_major_version` other than 2, an
   `ip_version` other than 4 or 6, or a `record_size` other than 24, 28 or 32.

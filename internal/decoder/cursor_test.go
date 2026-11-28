@@ -938,6 +938,238 @@ func TestMapReaderSizePreflightBoundaries(t *testing.T) {
 	}
 }
 
+// A cursor preflight walks each inline byte once, so inline nested containers
+// cannot multiply work. Only containers behind a pointer count against the
+// structural allowance.
+func TestCursorPreflightAcceptsLargeInlineContainers(t *testing.T) {
+	sizeChecks := map[string]func(Cursor) (uint, error){
+		"Map": func(cursor Cursor) (uint, error) {
+			entries, err := cursor.Map()
+			return entries.Size(), err
+		},
+		"MapReader": func(cursor Cursor) (uint, error) {
+			entries, err := cursor.MapReader()
+			if err != nil {
+				return 0, err
+			}
+			return entries.Size()
+		},
+		"Slice": func(cursor Cursor) (uint, error) {
+			values, err := cursor.Slice()
+			if err != nil {
+				return 0, err
+			}
+			return values.Size()
+		},
+	}
+	tests := []struct {
+		check    string
+		size     int
+		elements int
+	}{
+		{check: "Map", size: 511, elements: 100},
+		{check: "Map", size: 512, elements: 60},
+		{check: "Map", size: 600, elements: 60},
+		{check: "MapReader", size: 600, elements: 60},
+		{check: "Slice", size: 1023, elements: 100},
+		{check: "Slice", size: 1200, elements: 60},
+	}
+	for _, tt := range tests {
+		name := tt.check + "/" + strconv.Itoa(tt.size) + "x" + strconv.Itoa(tt.elements)
+		t.Run(name, func(t *testing.T) {
+			kind := KindSlice
+			if tt.check != "Slice" {
+				kind = KindMap
+			}
+			data := cursorContainerOf(kind, tt.size, uint16Array(tt.elements))
+			size, err := sizeChecks[tt.check](NewDecoder(NewDataDecoder(data), 0).Cursor())
+			require.NoError(t, err)
+			require.Equal(t, uint(tt.size), size)
+
+			// A pointer to the container does not change the result, because
+			// the walk starts at the container.
+			root := uint(len(data))
+			data = append(data, ptr(0)...)
+			size, err = sizeChecks[tt.check](NewDecoder(NewDataDecoder(data), root).Cursor())
+			require.NoError(t, err)
+			require.Equal(t, uint(tt.size), size)
+		})
+	}
+}
+
+// A caller that opens a large container nested in a large container repeats
+// the walk of its bytes. The preflight limits how deep large containers nest,
+// so the repeated walks stay within a fixed multiple of the input.
+func TestCursorPreflightLimitsLargeContainerNesting(t *testing.T) {
+	const large = containerPreflightValueCount
+	integers := bytes.Repeat([]byte{0xa0}, large-1)
+	// nested returns a large array with levels large arrays nested in each
+	// other below it. Each of those levels also holds 1,023 integers.
+	nested := func(levels int) []byte {
+		data := uint16Array(large)
+		for range levels {
+			data = append(sliceHeader(large), data...)
+			data = append(data, integers...)
+		}
+		return data
+	}
+	sliceSize := func(data []byte) error {
+		values, err := NewDecoder(NewDataDecoder(data), 0).Cursor().Slice()
+		require.NoError(t, err)
+		_, err = values.Size()
+		return err
+	}
+
+	require.NoError(t, sliceSize(nested(maxLargeInlineNesting)))
+	require.ErrorIs(t, sliceSize(nested(maxLargeInlineNesting+1)), errDecodedRecordTooLarge)
+
+	// A small container between two large containers does not reset the count.
+	wrapped := append(sliceHeader(large), sliceHeader(1)...)
+	wrapped = append(wrapped, nested(maxLargeInlineNesting)...)
+	wrapped = append(wrapped, integers...)
+	require.ErrorIs(t, sliceSize(wrapped), errDecodedRecordTooLarge)
+
+	// Large containers that are siblings do not add up.
+	require.NoError(t, sliceSize(cursorContainerOf(KindSlice, 600, uint16Array(1100))))
+	_, err := NewDecoder(
+		NewDataDecoder(cursorContainerOf(KindMap, 600, uint16Array(1100))), 0,
+	).Cursor().Map()
+	require.NoError(t, err)
+}
+
+func TestCursorPreflightBoundsPointerFanOut(t *testing.T) {
+	limit := decodeExpansionBudgetBytes >> decodeBudgetUnitShift
+	tests := []struct {
+		name string
+		kind Kind
+		size int
+		open func(Cursor) error
+	}{
+		{
+			name: "Map", kind: KindMap, size: 512,
+			open: func(cursor Cursor) error {
+				_, err := cursor.Map()
+				return err
+			},
+		},
+		{
+			name: "MapReader", kind: KindMap, size: 512,
+			open: func(cursor Cursor) error {
+				entries, err := cursor.MapReader()
+				if err != nil {
+					return err
+				}
+				_, err = entries.Size()
+				return err
+			},
+		},
+		{
+			name: "Slice", kind: KindSlice, size: 1024,
+			open: func(cursor Cursor) error {
+				values, err := cursor.Slice()
+				if err != nil {
+					return err
+				}
+				_, err = values.Size()
+				return err
+			},
+		},
+	}
+	for _, tt := range tests {
+		// Each child is a pointer to one shared array at offset 0. The walk
+		// visits the array once for each pointer.
+		atLimit := limit / tt.size
+		for _, targetSize := range []int{atLimit, atLimit + 1} {
+			t.Run(tt.name+"/"+strconv.Itoa(targetSize), func(t *testing.T) {
+				data := uint16Array(targetSize)
+				root := uint(len(data))
+				data = append(data, cursorContainerOf(tt.kind, tt.size, ptr(0))...)
+
+				err := tt.open(NewDecoder(NewDataDecoder(data), root).Cursor())
+				if targetSize > atLimit {
+					require.ErrorIs(t, err, errDecodedRecordTooLarge)
+				} else {
+					require.NoError(t, err)
+				}
+			})
+		}
+	}
+}
+
+func TestCursorPreflightChargesOnlyBehindPointers(t *testing.T) {
+	size := func(data []byte, root uint) error {
+		values, err := NewDecoder(NewDataDecoder(data), root).Cursor().Slice()
+		if err != nil {
+			return err
+		}
+		_, err = values.Size()
+		return err
+	}
+	t.Run("inline siblings after a pointer are free", func(t *testing.T) {
+		child := uint16Array(60)
+		data := bytes.Clone(child)
+		root := uint(len(data))
+		data = append(data, sliceHeader(1200)...)
+		data = append(data, ptr(0)...)
+		data = append(data, bytes.Repeat(child, 1199)...)
+		require.NoError(t, size(data, root))
+	})
+
+	// The pointer target is an array that holds one inline array. Each of the
+	// 1,024 visits costs 1 for the target and nested for the inline array.
+	limit := decodeExpansionBudgetBytes >> decodeBudgetUnitShift
+	atLimit := limit/1024 - 1
+	for _, nested := range []int{atLimit, atLimit + 1} {
+		t.Run("nested in a pointer target/"+strconv.Itoa(nested), func(t *testing.T) {
+			data := append(sliceHeader(1), uint16Array(nested)...)
+			root := uint(len(data))
+			data = append(data, cursorContainerOf(KindSlice, 1024, ptr(0))...)
+
+			err := size(data, root)
+			if nested > atLimit {
+				require.ErrorIs(t, err, errDecodedRecordTooLarge)
+			} else {
+				require.NoError(t, err)
+			}
+		})
+	}
+
+	// The pointer target is an array of a pointer to a scalar and one inline
+	// array. The inline array comes after the walk returns from the inner
+	// pointer, and it must still be charged. Each visit costs 2 plus nested.
+	atLimit--
+	for _, nested := range []int{atLimit, atLimit + 1} {
+		t.Run("after a pointer in a pointer target/"+strconv.Itoa(nested), func(t *testing.T) {
+			data := append([]byte{0xa0, 0x02, 0x04, 0x20, 0x00}, uint16Array(nested)...)
+			root := uint(len(data))
+			data = append(data, cursorContainerOf(KindSlice, 1024, ptr(1))...)
+
+			err := size(data, root)
+			if nested > atLimit {
+				require.ErrorIs(t, err, errDecodedRecordTooLarge)
+			} else {
+				require.NoError(t, err)
+			}
+		})
+	}
+}
+
+// cursorContainerOf encodes a map or an array that holds size copies of child.
+// Each map entry has the key "k".
+func cursorContainerOf(kind Kind, size int, child []byte) []byte {
+	data := sliceHeader(size)
+	if kind == KindMap {
+		data = mapHeader(size)
+	}
+	for range size {
+		if kind == KindMap {
+			data = append(data, 0x41, 'k')
+		}
+		data = append(data, child...)
+	}
+	return data
+}
+
 func cursorMapBoundaryData(size int) []byte {
 	data := make([]byte, 0, 3+4*size+6)
 	data = append(data, 0xfe, byte((size-285)>>8), byte(size-285))
