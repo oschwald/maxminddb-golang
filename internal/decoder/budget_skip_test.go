@@ -24,6 +24,61 @@ func BenchmarkBudgetedSkipInlineMap(b *testing.B) {
 	}
 }
 
+// BenchmarkSkipUnknownFields decodes a record that has one known field and
+// five unknown fields. Three unknown values are scalars, one is a map, and
+// one is an array. The cursor case skips the same way a generated decoder does.
+func BenchmarkSkipUnknownFields(b *testing.B) {
+	data := []byte{
+		0xe6,
+		0x41, 'a', 0x41, 'x',
+		0x41, 'b', 0xc4, 1, 2, 3, 4,
+		0x41, 'c', 0x68, 0, 0, 0, 0, 0, 0, 0, 0,
+		0x41, 'd', 1, 7,
+		0x41, 'e', 0xe2, 0x42, 'e', 'n', 0x42, 'e', 'n', 0x42, 'i', 'd', 0xa2, 1, 2,
+		0x41, 'f', 2, 4, 0xc4, 1, 2, 3, 4, 8, 2, 1, 2, 3, 4, 5, 6, 7, 8,
+	}
+	b.Run("reflection", func(b *testing.B) {
+		d := New(data)
+		var result struct {
+			A string `maxminddb:"a"`
+		}
+		b.ReportAllocs()
+		for b.Loop() {
+			if err := d.Decode(0, &result); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
+	b.Run("cursor", func(b *testing.B) {
+		decoder := NewDecoder(NewDataDecoder(data), 0)
+		b.ReportAllocs()
+		for b.Loop() {
+			entries, err := decoder.Cursor().Map()
+			if err != nil {
+				b.Fatal(err)
+			}
+			var next Cursor
+			for {
+				key, value, ok := entries.Next(next)
+				if !ok {
+					break
+				}
+				if string(key) == "a" {
+					_, next, err = value.ReadString()
+				} else {
+					next, err = value.Skip()
+				}
+				if err != nil {
+					b.Fatal(err)
+				}
+			}
+			if _, err := entries.End(); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
+}
+
 func TestBudgetedSkipHeaders(t *testing.T) {
 	for _, tt := range []struct {
 		name     string
