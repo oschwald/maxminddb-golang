@@ -6,6 +6,73 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestLookup(t *testing.T) {
+	tests := []struct {
+		name    string
+		raw     string
+		want    string
+		wantOK  bool
+		wantErr string
+	}{
+		{name: "empty"},
+		{name: "other key", raw: `json:"name"`},
+		{name: "value", raw: `maxminddb:"name"`, want: "name", wantOK: true},
+		{name: "empty value", raw: `maxminddb:""`, wantOK: true},
+		{name: "after other key", raw: `json:"a"  maxminddb:"name"`, want: "name", wantOK: true},
+		{name: "first value wins", raw: `maxminddb:"a" maxminddb:"b"`, want: "a", wantOK: true},
+		{name: "escaped quote", raw: `maxminddb:"a\"b"`, want: `a"b`, wantOK: true},
+		{name: "key text in other value", raw: `json:"maxminddb:\"a\""`},
+		{name: "key text in other key", raw: "xmaxminddb:\"\xff\""},
+		{
+			name:   "invalid UTF-8 in other value",
+			raw:    "json:\"\xff\" maxminddb:\"a\"",
+			want:   "a",
+			wantOK: true,
+		},
+		{
+			name:   "after bad escape in other value",
+			raw:    `json:"\q" maxminddb:"a"`,
+			want:   "a",
+			wantOK: true,
+		},
+		{name: "after malformed other key", raw: `maxminddbx"a" maxminddb:"b"`},
+		{name: "key text in malformed other value", raw: `doc:see maxminddb`},
+		{name: "unterminated other value", raw: `json:"a`},
+		{name: "missing colon", raw: `maxminddb"name"`, wantErr: "missing quoted value"},
+		{name: "missing value", raw: `maxminddb`, wantErr: "missing quoted value"},
+		{name: "unterminated", raw: `maxminddb:"name`, wantErr: "unterminated value"},
+		{
+			name:    "unterminated after escape",
+			raw:     `maxminddb:"name\"`,
+			wantErr: "unterminated value",
+		},
+		{name: "invalid UTF-8", raw: "maxminddb:\"\xff\"", wantErr: "must be valid UTF-8"},
+		{
+			name:    "invalid UTF-8 from escape",
+			raw:     `maxminddb:"\xff"`,
+			wantErr: "must be valid UTF-8",
+		},
+		{
+			name:    "invalid escape",
+			raw:     `maxminddb:"\q"`,
+			wantErr: "invalid quoted value: invalid syntax",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, ok, err := Lookup(tt.raw)
+			if tt.wantErr != "" {
+				require.EqualError(t, err, tt.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tt.want, got)
+			require.Equal(t, tt.wantOK, ok)
+		})
+	}
+}
+
 func TestParse(t *testing.T) {
 	tests := []struct {
 		name    string

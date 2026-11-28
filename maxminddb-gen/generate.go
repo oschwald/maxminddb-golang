@@ -1168,18 +1168,18 @@ func supportedBasic(basic *types.Basic) error {
 }
 
 func maxminddbTag(raw string) (maxminddbtag.Options, bool, error) {
+	var options maxminddbtag.Options
 	value, tagged, err := maxminddbtag.Lookup(raw)
-	if err != nil || !tagged {
-		return maxminddbtag.Options{}, false, err
+	if err == nil && tagged {
+		options, err = maxminddbtag.Parse(value)
 	}
-	options, err := maxminddbtag.Parse(value)
 	if err != nil {
 		return maxminddbtag.Options{}, false, fmt.Errorf(
 			"invalid maxminddb struct tag: %w",
 			err,
 		)
 	}
-	return options, true, nil
+	return options, tagged, nil
 }
 
 func maxSizeKindForPlan(plan *decodePlan) (decodeKind, bool) {

@@ -91,6 +91,17 @@
   and names the declaration in its error. Before, generation failed with an
   unclear type error, or wrote a decoder that called the package's function
   instead of the builtin.
+- Reflection decoding now reads the raw struct tag with the same scanner as
+  `maxminddb-gen`. Decoding into a struct now returns an error when a field
+  has a malformed `maxminddb` tag, such as `maxminddb:"name` with no closing
+  quote or `maxminddb"name"` with no colon. Before, reflection ignored the tag
+  and used the Go field name. A `maxminddb` tag value with invalid UTF-8
+  after an escaped quote is now an error. Before, reflection replaced the
+  invalid bytes with U+FFFD. Invalid UTF-8 in a tag with another key that
+  ends in `maxminddb`, such as `xmaxminddb`, is no longer an error.
+  `maxminddb-gen` now ignores a `maxminddb` tag that follows a tag with
+  another key that has no `:"` after the key or no closing quote, as
+  reflection does. `go vet` reports these malformed tags.
 - `LookupOffset` now returns a `Result` with an error for an offset outside
   the data section. Before, `Err` returned `nil` and `Found` returned `true`
   for such an offset. `Decode` and `DecodePath` now return the error from

@@ -23,9 +23,12 @@ type Options struct {
 }
 
 // Lookup returns the unquoted value of the maxminddb key in a raw struct
-// tag. The bool reports whether the tag has the key. Unlike
-// reflect.StructTag.Lookup, it returns an error for a malformed maxminddb
-// pair, and it skips a malformed pair that has another key.
+// tag. The bool reports whether the tag has the key. Like
+// reflect.StructTag.Lookup, it stops at a pair with another key that has no
+// `:"` after the key or no closing quote. It does not unquote the value of
+// another key, so a bad escape there does not stop the scan. Unlike
+// reflect.StructTag.Lookup, it returns an error for a maxminddb pair that is
+// malformed or has invalid UTF-8.
 func Lookup(raw string) (string, bool, error) {
 	for raw != "" {
 		i := 0
@@ -43,14 +46,11 @@ func Lookup(raw string) (string, bool, error) {
 		}
 		if i == 0 || i+1 >= len(raw) || raw[i] != ':' || raw[i+1] != '"' {
 			if raw[:i] == key {
-				return "", false, errors.New("malformed maxminddb struct tag")
+				return "", false, errors.New("missing quoted value")
 			}
-			next := strings.IndexByte(raw, ' ')
-			if next < 0 {
-				break
-			}
-			raw = raw[next+1:]
-			continue
+			// The text after a malformed pair has no reliable pair
+			// boundary. A word in a value could look like the key.
+			break
 		}
 		name := raw[:i]
 		raw = raw[i+1:]
@@ -64,7 +64,7 @@ func Lookup(raw string) (string, bool, error) {
 		}
 		if i >= len(raw) {
 			if name == key {
-				return "", false, errors.New("unterminated maxminddb struct tag")
+				return "", false, errors.New("unterminated value")
 			}
 			break
 		}
@@ -74,14 +74,14 @@ func Lookup(raw string) (string, bool, error) {
 			continue
 		}
 		if !utf8.ValidString(quotedValue) {
-			return "", false, errors.New("invalid UTF-8 maxminddb struct tag")
+			return "", false, errors.New("must be valid UTF-8")
 		}
 		value, err := strconv.Unquote(quotedValue)
 		if err != nil {
-			return "", false, fmt.Errorf("invalid maxminddb struct tag: %w", err)
+			return "", false, fmt.Errorf("invalid quoted value: %w", err)
 		}
 		if !utf8.ValidString(value) {
-			return "", false, errors.New("invalid UTF-8 maxminddb struct tag")
+			return "", false, errors.New("must be valid UTF-8")
 		}
 		return value, true, nil
 	}

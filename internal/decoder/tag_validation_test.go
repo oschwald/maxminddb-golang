@@ -124,3 +124,54 @@ func TestDecodeReturnsErrorOnInvalidStructTag(t *testing.T) {
 		`invalid maxminddb struct tag on field "Field": must be valid UTF-8`,
 	)
 }
+
+func TestDecodeReturnsErrorOnMalformedRawStructTag(t *testing.T) {
+	tests := []struct {
+		name    string
+		tag     string
+		wantErr string
+	}{
+		{
+			name:    "unterminated value",
+			tag:     `maxminddb:"name`,
+			wantErr: `invalid maxminddb struct tag on field "Field": unterminated value`,
+		},
+		{
+			name:    "missing colon",
+			tag:     `maxminddb"name"`,
+			wantErr: `invalid maxminddb struct tag on field "Field": missing quoted value`,
+		},
+		{
+			name:    "invalid UTF-8 after escaped quote",
+			tag:     "maxminddb:\"a\\\"\xff\"",
+			wantErr: `invalid maxminddb struct tag on field "Field": must be valid UTF-8`,
+		},
+		{
+			name:    "invalid UTF-8 from escape",
+			tag:     `maxminddb:"\xff"`,
+			wantErr: `invalid maxminddb struct tag on field "Field": must be valid UTF-8`,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.ErrorContains(t, decodeEmptyMapWithTag(tt.tag), tt.wantErr)
+		})
+	}
+}
+
+func TestDecodeIgnoresInvalidUTF8InOtherTagKey(t *testing.T) {
+	// The key "xmaxminddb" contains the text `maxminddb:"`.
+	require.NoError(t, decodeEmptyMapWithTag("xmaxminddb:\"\xff\""))
+}
+
+func decodeEmptyMapWithTag(tag string) error {
+	structType := reflect.StructOf([]reflect.StructField{{
+		Name: "Field",
+		Type: reflect.TypeFor[string](),
+		Tag:  reflect.StructTag(tag),
+	}})
+
+	d := New([]byte{0xe0}) // empty map
+	return d.Decode(0, reflect.New(structType).Interface())
+}
