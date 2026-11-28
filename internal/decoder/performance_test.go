@@ -560,3 +560,125 @@ func BenchmarkMapReaderEnd(b *testing.B) {
 		}
 	}
 }
+
+// BenchmarkDecoderReadMap reads a map of 8 uint16 values with
+// Decoder.ReadMap, inline and through a pointer.
+func BenchmarkDecoderReadMap(b *testing.B) {
+	data := []byte{
+		0xe8, // map size 8
+		0x41, 'a', 0xa1, 0x00,
+		0x41, 'b', 0xa1, 0x01,
+		0x41, 'c', 0xa1, 0x02,
+		0x41, 'd', 0xa1, 0x03,
+		0x41, 'e', 0xa1, 0x04,
+		0x41, 'f', 0xa1, 0x05,
+		0x41, 'g', 0xa1, 0x06,
+		0x41, 'h', 0xa1, 0x07,
+		0x20, 0x00, // pointer to offset 0
+	}
+	pointerOffset := uint(len(data) - 2)
+
+	for _, bm := range benchmarkContainerOffsets(pointerOffset) {
+		b.Run(bm.name+"/full", func(b *testing.B) {
+			decoder := NewDecoder(NewDataDecoder(data), bm.offset)
+			b.ReportAllocs()
+			for b.Loop() {
+				decoder.reset(bm.offset)
+				mapIter, _, err := decoder.ReadMap()
+				if err != nil {
+					b.Fatal(err)
+				}
+				for _, err := range mapIter {
+					if err != nil {
+						b.Fatal(err)
+					}
+					if _, err := decoder.ReadUint16(); err != nil {
+						b.Fatal(err)
+					}
+				}
+			}
+		})
+
+		b.Run(bm.name+"/break", func(b *testing.B) {
+			decoder := NewDecoder(NewDataDecoder(data), bm.offset)
+			b.ReportAllocs()
+			for b.Loop() {
+				decoder.reset(bm.offset)
+				mapIter, _, err := decoder.ReadMap()
+				if err != nil {
+					b.Fatal(err)
+				}
+				for _, err := range mapIter {
+					if err != nil {
+						b.Fatal(err)
+					}
+					break
+				}
+			}
+		})
+	}
+}
+
+// BenchmarkDecoderReadSlice reads a slice of 8 uint16 values with
+// Decoder.ReadSlice, inline and through a pointer.
+func BenchmarkDecoderReadSlice(b *testing.B) {
+	data := []byte{
+		0x08, 0x04, // slice size 8
+		0xa1, 0x00, 0xa1, 0x01, 0xa1, 0x02, 0xa1, 0x03,
+		0xa1, 0x04, 0xa1, 0x05, 0xa1, 0x06, 0xa1, 0x07,
+		0x20, 0x00, // pointer to offset 0
+	}
+	pointerOffset := uint(len(data) - 2)
+
+	for _, bm := range benchmarkContainerOffsets(pointerOffset) {
+		b.Run(bm.name+"/full", func(b *testing.B) {
+			decoder := NewDecoder(NewDataDecoder(data), bm.offset)
+			b.ReportAllocs()
+			for b.Loop() {
+				decoder.reset(bm.offset)
+				sliceIter, _, err := decoder.ReadSlice()
+				if err != nil {
+					b.Fatal(err)
+				}
+				for err := range sliceIter {
+					if err != nil {
+						b.Fatal(err)
+					}
+					if _, err := decoder.ReadUint16(); err != nil {
+						b.Fatal(err)
+					}
+				}
+			}
+		})
+
+		b.Run(bm.name+"/break", func(b *testing.B) {
+			decoder := NewDecoder(NewDataDecoder(data), bm.offset)
+			b.ReportAllocs()
+			for b.Loop() {
+				decoder.reset(bm.offset)
+				sliceIter, _, err := decoder.ReadSlice()
+				if err != nil {
+					b.Fatal(err)
+				}
+				for err := range sliceIter {
+					if err != nil {
+						b.Fatal(err)
+					}
+					break
+				}
+			}
+		})
+	}
+}
+
+type benchmarkContainerOffset struct {
+	name   string
+	offset uint
+}
+
+func benchmarkContainerOffsets(pointerOffset uint) []benchmarkContainerOffset {
+	return []benchmarkContainerOffset{
+		{name: "inline", offset: 0},
+		{name: "pointer", offset: pointerOffset},
+	}
+}
