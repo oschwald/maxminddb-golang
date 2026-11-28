@@ -741,9 +741,11 @@ func (d *ReflectionDecoder) decodeValueImpl(
 	}
 
 	if typeNum != KindPointer && result.Kind() == reflect.Uintptr {
-		result.SetUint(uint64(offset))
 		next, err := d.nextValueOffsetBudgeted(offset, 1)
-		if err != nil {
+		// A single return keeps this path as fast as before the check.
+		if err == nil {
+			result.SetUint(uint64(offset))
+		} else {
 			allocated.rollback()
 		}
 		return next, err

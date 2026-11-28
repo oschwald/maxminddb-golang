@@ -117,6 +117,8 @@
   depth. `Reader.Verify` still rejects these values. The check before the
   allocation of a map or slice with 1,024 or more entries also still rejects
   them.
+- A failed decode into a `uintptr` no longer changes the destination. Before,
+  the decoder stored the offset and then returned the error.
 - Fixed a panic when `Close` is called on a zero-value `Reader`.
 - `Networks`, `NetworksWithin` and `Verify` now report a "cannot call ... on a
   closed database" error for a closed or zero-value `Reader`, as `Lookup`
