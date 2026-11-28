@@ -207,6 +207,7 @@ func pointer4KKeyMap(entries int) ([]byte, uint) {
 
 func TestMapKeyPayloadBoundary(t *testing.T) {
 	const keySize = 4 << 10
+	type namedStructMapKey struct{ legacyMapKey }
 
 	t.Run("materialized map keys", func(t *testing.T) {
 		exactCount := decodePayloadBudgetBytes / keySize
@@ -231,6 +232,18 @@ func TestMapKeyPayloadBoundary(t *testing.T) {
 			name: "legacy custom map keys",
 			out:  func() any { return new(map[legacyMapKey]uint16) },
 		},
+		{
+			name: "cursor anonymous struct map keys",
+			out:  func() any { return new(map[struct{ cursorMapKey }]uint16) },
+		},
+		{
+			name: "legacy anonymous struct map keys",
+			out:  func() any { return new(map[struct{ legacyMapKey }]uint16) },
+		},
+		{
+			name: "legacy named struct map keys",
+			out:  func() any { return new(map[namedStructMapKey]uint16) },
+		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			exactCount := decodePayloadBudgetBytes / keySize
@@ -245,6 +258,20 @@ func TestMapKeyPayloadBoundary(t *testing.T) {
 			assert.Empty(t, contextErr.Path)
 		})
 	}
+}
+
+// TestFallbackMapKeyPayloadChargedOnce checks that a map key whose promoted
+// unmarshaler cannot be called, here through a nil embedded interface, is
+// charged against the payload limit only by the default decoding it falls
+// back to.
+func TestFallbackMapKeyPayloadChargedOnce(t *testing.T) {
+	data := append(mapHeader(1), stringLeaf(decodePayloadBudgetBytes/2+1)...)
+	data = append(data, 0xa1, 7)
+	var got map[struct{ Unmarshaler }]uint16
+	err := decodeAt(data, 0, &got)
+	var invalid mmdberrors.InvalidDatabaseError
+	require.NotErrorAs(t, err, &invalid)
+	require.ErrorContains(t, err, "cannot unmarshal")
 }
 
 func TestInterfaceMapKeyPayloadChargedOnce(t *testing.T) {

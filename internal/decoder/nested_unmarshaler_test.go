@@ -25,6 +25,458 @@ func (i *testInnerNested) UnmarshalMaxMindDB(d *Decoder) error {
 	return nil
 }
 
+func TestAnonymousStructPromotedUnmarshaler(t *testing.T) {
+	type anon = struct{ testInnerNested }
+	want := anon{testInnerNested{Value: "custom:x", custom: true}}
+	mapData := []byte{0xe1, 0x41, 'f', 0x41, 'x'}
+	decode := func(data []byte, v any) error {
+		d := New(data)
+		return d.Decode(0, v)
+	}
+
+	t.Run("root", func(t *testing.T) {
+		var result anon
+		require.NoError(t, decode([]byte{0x41, 'x'}, &result))
+		require.Equal(t, want, result)
+	})
+
+	t.Run("field", func(t *testing.T) {
+		var result struct {
+			F anon `maxminddb:"f"`
+		}
+		require.NoError(t, decode(mapData, &result))
+		require.Equal(t, want, result.F)
+	})
+
+	t.Run("pointer field", func(t *testing.T) {
+		var result struct {
+			F *anon `maxminddb:"f"`
+		}
+		require.NoError(t, decode(mapData, &result))
+		require.Equal(t, &want, result.F)
+	})
+
+	t.Run("slice element", func(t *testing.T) {
+		var result []anon
+		data := []byte{0x02, 0x04, 0x41, 'x', 0x41, 'x'}
+		require.NoError(t, decode(data, &result))
+		require.Equal(t, []anon{want, want}, result)
+	})
+
+	t.Run("slice field element", func(t *testing.T) {
+		var result struct {
+			F []anon `maxminddb:"f"`
+		}
+		data := []byte{0xe1, 0x41, 'f', 0x01, 0x04, 0x41, 'x'}
+		require.NoError(t, decode(data, &result))
+		require.Equal(t, []anon{want}, result.F)
+	})
+
+	t.Run("map value", func(t *testing.T) {
+		var result map[string]anon
+		require.NoError(t, decode(mapData, &result))
+		require.Equal(t, map[string]anon{"f": want}, result)
+	})
+
+	t.Run("DecodePath", func(t *testing.T) {
+		var result anon
+		d := New(mapData)
+		require.NoError(t, d.DecodePath(0, []any{"f"}, &result))
+		require.Equal(t, want, result)
+	})
+
+	t.Run("cursor callback takes the whole map", func(t *testing.T) {
+		var result struct {
+			F struct {
+				skippingMapKey
+
+				Sibling string `maxminddb:"sibling"`
+			} `maxminddb:"f"`
+		}
+		result.F.Sibling = "keep"
+		data := []byte{0xe1, 0x41, 'f', 0xe1, 0x47, 's', 'i', 'b', 'l', 'i', 'n', 'g', 0x41, 'x'}
+		require.NoError(t, decode(data, &result))
+		require.Equal(t, "keep", result.F.Sibling)
+	})
+
+	t.Run("no promoted method", func(t *testing.T) {
+		var result struct {
+			F struct {
+				V string `maxminddb:"v"`
+			} `maxminddb:"f"`
+		}
+		data := []byte{0xe1, 0x41, 'f', 0xe1, 0x41, 'v', 0x41, 'x'}
+		require.NoError(t, decode(data, &result))
+		require.Equal(t, "x", result.F.V)
+	})
+}
+
+// TestInnerExported is testInnerNested with an exported name, so an unnamed
+// struct that embeds a pointer to it can have the pointer set.
+type TestInnerExported struct {
+	Value  string
+	custom bool
+}
+
+func (i *TestInnerExported) UnmarshalMaxMindDB(d *Decoder) error {
+	i.custom = true
+	str, err := d.ReadString()
+	if err != nil {
+		return err
+	}
+	i.Value = "custom:" + str
+	return nil
+}
+
+func TestAnonymousStructPromotedUnmarshalerNilEmbedded(t *testing.T) {
+	stringData := []byte{0xe1, 0x41, 'f', 0x41, 'x'} // {"f": "x"}
+	want := &TestInnerExported{Value: "custom:x", custom: true}
+	decode := func(data []byte, v any) error {
+		d := New(data)
+		return d.Decode(0, v)
+	}
+
+	t.Run("nil embedded pointer is allocated", func(t *testing.T) {
+		var result struct {
+			F struct{ *TestInnerExported } `maxminddb:"f"`
+		}
+		require.NoError(t, decode(stringData, &result))
+		require.Equal(t, want, result.F.TestInnerExported)
+	})
+
+	t.Run("existing embedded pointer is reused", func(t *testing.T) {
+		existing := &TestInnerExported{}
+		var result struct {
+			F struct{ *TestInnerExported } `maxminddb:"f"`
+		}
+		result.F.TestInnerExported = existing
+		require.NoError(t, decode(stringData, &result))
+		require.Same(t, existing, result.F.TestInnerExported)
+		require.Equal(t, want, existing)
+	})
+
+	t.Run("map value", func(t *testing.T) {
+		var result map[string]struct{ *TestInnerExported }
+		require.NoError(t, decode(stringData, &result))
+		require.Equal(t, want, result["f"].TestInnerExported)
+	})
+
+	t.Run("map key", func(t *testing.T) {
+		var result map[struct{ *TestInnerExported }]string
+		require.NoError(t, decode(stringData, &result))
+		require.Len(t, result, 1)
+		for key, value := range result {
+			require.Equal(
+				t,
+				&TestInnerExported{Value: "custom:f", custom: true},
+				key.TestInnerExported,
+			)
+			require.Equal(t, "x", value)
+		}
+	})
+
+	t.Run("allocation is undone on error", func(t *testing.T) {
+		var result struct {
+			F struct{ *TestInnerExported } `maxminddb:"f"`
+		}
+		data := []byte{0xe1, 0x41, 'f', 0xe0} // {"f": {}}
+		require.Error(t, decode(data, &result))
+		require.Nil(t, result.F.TestInnerExported)
+	})
+
+	// The decoder cannot set an embedded pointer to an unexported type, so it
+	// decodes the struct by its fields, as it did before it called promoted
+	// unmarshalers.
+	t.Run("nil unexported embedded pointer", func(t *testing.T) {
+		var result struct {
+			F struct{ *testInnerNested } `maxminddb:"f"`
+		}
+		data := []byte{0xe1, 0x41, 'f', 0xe0} // {"f": {}}
+		require.NoError(t, decode(data, &result))
+		require.Nil(t, result.F.testInnerNested)
+	})
+
+	t.Run("nil embedded interface", func(t *testing.T) {
+		var result struct {
+			F struct{ Unmarshaler } `maxminddb:"f"`
+		}
+		data := []byte{0xe1, 0x41, 'f', 0xe0} // {"f": {}}
+		require.NoError(t, decode(data, &result))
+		require.Nil(t, result.F.Unmarshaler)
+	})
+
+	t.Run("embedded interface with a value", func(t *testing.T) {
+		inner := &TestInnerExported{}
+		var result struct {
+			F struct{ Unmarshaler } `maxminddb:"f"`
+		}
+		result.F.Unmarshaler = inner
+		require.NoError(t, decode(stringData, &result))
+		require.Equal(t, want, inner)
+	})
+}
+
+// TestOuterExported gets its unmarshaler from an embedded pointer.
+type TestOuterExported struct{ *TestInnerExported }
+
+// TestWrapperExported gets its unmarshaler from an embedded value.
+type TestWrapperExported struct{ TestInnerExported }
+
+// TestDirectExported declares its own unmarshaler.
+type TestDirectExported struct{ V string }
+
+func (v *TestDirectExported) UnmarshalMaxMindDB(d *Decoder) error {
+	str, err := d.ReadString()
+	if err != nil {
+		return err
+	}
+	v.V = "direct:" + str
+	return nil
+}
+
+// TestShadowingExported declares its own unmarshaler and also embeds a type
+// that has one, so the decoder cannot tell which of the two it declares.
+type TestShadowingExported struct{ TestWrapperExported }
+
+func (v *TestShadowingExported) UnmarshalMaxMindDB(d *Decoder) error {
+	str, err := d.ReadString()
+	v.Value = "shadowing:" + str
+	return err
+}
+
+// TestInterfaceHolderExported gets its unmarshaler from an embedded interface.
+type TestInterfaceHolderExported struct{ Unmarshaler }
+
+// TestDeclaringHolderExported declares its own unmarshaler and also embeds an
+// interface that has one.
+type TestDeclaringHolderExported struct {
+	Unmarshaler
+
+	V string
+}
+
+func (v *TestDeclaringHolderExported) UnmarshalMaxMindDB(d *Decoder) error {
+	str, err := d.ReadString()
+	v.V = "declaring:" + str
+	return err
+}
+
+// TestDeclaringOuterExported declares its own unmarshaler and also embeds a
+// pointer to a type that has one. Its method reports whether the pointer was
+// nil.
+type TestDeclaringOuterExported struct {
+	*TestInnerExported
+
+	SawNil bool
+}
+
+func (v *TestDeclaringOuterExported) UnmarshalMaxMindDB(d *Decoder) error {
+	v.SawNil = v.TestInnerExported == nil
+	_, err := d.ReadString()
+	return err
+}
+
+func TestAnonymousStructPromotedUnmarshalerPromotionPath(t *testing.T) {
+	stringData := []byte{0xe1, 0x41, 'f', 0x41, 'x'} // {"f": "x"}
+	want := &TestInnerExported{Value: "custom:x", custom: true}
+	decode := func(data []byte, v any) error {
+		d := New(data)
+		return d.Decode(0, v)
+	}
+
+	// The decoder does not set a pointer inside a named type, which may
+	// declare the method itself, so it decodes the struct by its fields, as
+	// before.
+	t.Run("nil pointer inside a named embedded struct", func(t *testing.T) {
+		var result struct {
+			F struct{ TestOuterExported } `maxminddb:"f"`
+		}
+		require.ErrorContains(t, decode(stringData, &result), "cannot unmarshal")
+		require.Nil(t, result.F.TestInnerExported)
+	})
+
+	t.Run("pointer inside a named embedded struct that is set", func(t *testing.T) {
+		var result struct {
+			F struct{ TestOuterExported } `maxminddb:"f"`
+		}
+		result.F.TestInnerExported = &TestInnerExported{}
+		require.NoError(t, decode(stringData, &result))
+		require.Equal(t, want, result.F.TestInnerExported)
+	})
+
+	t.Run("nil pointers on two levels", func(t *testing.T) {
+		var result struct {
+			F struct{ *TestOuterExported } `maxminddb:"f"`
+		}
+		require.ErrorContains(t, decode(stringData, &result), "cannot unmarshal")
+		require.Nil(t, result.F.TestOuterExported)
+	})
+
+	t.Run("fallback leaves nested pointers nil", func(t *testing.T) {
+		var result struct {
+			F struct{ *TestOuterExported } `maxminddb:"f"`
+		}
+		data := []byte{0xe1, 0x41, 'f', 0xe0} // {"f": {}}
+		require.NoError(t, decode(data, &result))
+		require.Nil(t, result.F.TestOuterExported)
+	})
+
+	// Go promotes the method of the shallower field, so the nil pointer to the
+	// deeper one does not matter.
+	t.Run("shallower method wins over a nil deeper one", func(t *testing.T) {
+		var result struct {
+			F struct {
+				TestDirectExported
+				*TestWrapperExported
+			} `maxminddb:"f"`
+		}
+		require.NoError(t, decode(stringData, &result))
+		require.Equal(t, "direct:x", result.F.V)
+		require.Nil(t, result.F.TestWrapperExported)
+	})
+
+	t.Run("nil embedded pointer with a cursor unmarshaler", func(t *testing.T) {
+		var result struct {
+			F struct{ *TestCursorExported } `maxminddb:"f"`
+		}
+		require.NoError(t, decode(stringData, &result))
+		require.Equal(t, &TestCursorExported{Value: "cursor:x"}, result.F.TestCursorExported)
+	})
+
+	t.Run("nil embedded cursor unmarshaler interface", func(t *testing.T) {
+		var result struct {
+			F struct{ CursorUnmarshaler } `maxminddb:"f"`
+		}
+		data := []byte{0xe1, 0x41, 'f', 0xe0} // {"f": {}}
+		require.NoError(t, decode(data, &result))
+		require.Nil(t, result.F.CursorUnmarshaler)
+	})
+
+	// Go calls the method of the shadowing type. The decoder cannot be sure
+	// of that, so it decodes the struct by its fields instead of calling a
+	// method on a nil pointer.
+	t.Run("unsure path falls back", func(t *testing.T) {
+		var result struct {
+			F struct {
+				*TestShadowingExported
+				TestOuterExported
+			} `maxminddb:"f"`
+		}
+		require.ErrorContains(t, decode(stringData, &result), "cannot unmarshal")
+		require.Nil(t, result.F.TestShadowingExported)
+		require.Nil(t, result.F.TestInnerExported)
+	})
+
+	t.Run("fallback undoes its allocations", func(t *testing.T) {
+		var result struct {
+			F struct{ *TestInterfaceHolderExported } `maxminddb:"f"`
+		}
+		data := []byte{0xe1, 0x41, 'f', 0xe0} // {"f": {}}
+		require.NoError(t, decode(data, &result))
+		require.Nil(t, result.F.TestInterfaceHolderExported)
+	})
+
+	// Go takes TestShadowingExported's method at depth 1. The decoder cannot
+	// tell which field declares it, but with no nil pointer or interface on
+	// any way to it, it calls the method.
+	t.Run("unsure path without nil fields", func(t *testing.T) {
+		type both = struct {
+			TestShadowingExported
+			TestWrapperExported
+		}
+		var result struct {
+			F both `maxminddb:"f"`
+		}
+		require.NoError(t, decode(stringData, &result))
+		require.Equal(t, "shadowing:x", result.F.TestShadowingExported.Value)
+
+		var root both
+		require.NoError(t, decode([]byte{0x41, 'x'}, &root))
+		require.Equal(t, "shadowing:x", root.TestShadowingExported.Value)
+	})
+
+	// The decoder cannot tell whether TestDeclaringHolderExported declares
+	// the method or gets it from its nil interface. Decode calls the method
+	// directly, as before. As a field, the struct is decoded by its fields.
+	t.Run("declared method beside a nil interface", func(t *testing.T) {
+		var root struct{ TestDeclaringHolderExported }
+		require.NoError(t, decode([]byte{0x41, 'x'}, &root))
+		require.Equal(t, "declaring:x", root.V)
+
+		var result struct {
+			F struct{ TestDeclaringHolderExported } `maxminddb:"f"`
+		}
+		data := []byte{0xe1, 0x41, 'f', 0xe1, 0x41, 'V', 0x41, 'x'} // {"f": {"V": "x"}}
+		require.NoError(t, decode(data, &result))
+		require.Equal(t, "x", result.F.V)
+	})
+
+	// Decode calls the method of the value passed to it directly, as
+	// before, so the declared method sees the nil pointer.
+	t.Run("root calls a declared method directly", func(t *testing.T) {
+		var root struct{ TestDeclaringOuterExported }
+		require.NoError(t, decode([]byte{0x41, 'x'}, &root))
+		require.True(t, root.SawNil)
+		require.Nil(t, root.TestInnerExported)
+	})
+
+	t.Run("embedded interface holding a nil pointer", func(t *testing.T) {
+		var result struct {
+			F struct{ Unmarshaler } `maxminddb:"f"`
+		}
+		result.F.Unmarshaler = (*TestInnerExported)(nil)
+		data := []byte{0xe1, 0x41, 'f', 0xe0} // {"f": {}}
+		require.NoError(t, decode(data, &result))
+	})
+
+	// As a field, the decoder cannot tell that TestDeclaringOuterExported
+	// declares the method, so it does not set the pointer inside it.
+	t.Run("field does not set a pointer below a declared method", func(t *testing.T) {
+		var result struct {
+			F struct{ TestDeclaringOuterExported } `maxminddb:"f"`
+		}
+		require.ErrorContains(t, decode(stringData, &result), "cannot unmarshal")
+		require.Nil(t, result.F.TestInnerExported)
+	})
+
+	t.Run("embedded interface holding a struct with a nil pointer", func(t *testing.T) {
+		var result struct {
+			F struct{ Unmarshaler } `maxminddb:"f"`
+		}
+		result.F.Unmarshaler = &TestOuterExported{}
+		data := []byte{0xe1, 0x41, 'f', 0xe0} // {"f": {}}
+		require.NoError(t, decode(data, &result))
+	})
+
+	t.Run("embedded interface holding a ready struct", func(t *testing.T) {
+		var result struct {
+			F struct{ Unmarshaler } `maxminddb:"f"`
+		}
+		inner := &TestInnerExported{}
+		result.F.Unmarshaler = &TestOuterExported{TestInnerExported: inner}
+		require.NoError(t, decode(stringData, &result))
+		require.Equal(t, want, inner)
+	})
+
+	t.Run("unexported alias of an anonymous struct", func(t *testing.T) {
+		var result struct {
+			hiddenAnon `maxminddb:"f"`
+
+			// This field blocks the promotion of hiddenAnon's method.
+			UnmarshalMaxMindDB int
+		}
+		data := []byte{0xe1, 0x41, 'f', 0xe1, 0x41, 'V', 0x41, 'x'} // {"f": {"V": "x"}}
+		require.NoError(t, decode(data, &result))
+		require.Equal(t, "x", result.V)
+	})
+}
+
+type hiddenAnon = struct {
+	TestInnerExported
+
+	V string
+}
+
 // TestNestedUnmarshaler tests that UnmarshalMaxMindDB is called for nested struct fields.
 func TestNestedUnmarshaler(t *testing.T) {
 	// Outer type without UnmarshalMaxMindDB
@@ -1089,4 +1541,13 @@ func TestPreinitializedPointerToInterfaceFieldUsesUnmarshaler(t *testing.T) {
 	assert.Same(t, inner, (*result.Field).(*testInterfaceUnmarshaler))
 	assert.True(t, inner.custom)
 	assert.Equal(t, "interface:test", inner.Value)
+}
+
+// TestCursorExported has a CursorUnmarshaler method.
+type TestCursorExported struct{ Value string }
+
+func (v *TestCursorExported) UnmarshalMaxMindDBCursor(cursor Cursor) (Cursor, error) {
+	str, next, err := cursor.ReadString()
+	v.Value = "cursor:" + str
+	return next, err
 }
