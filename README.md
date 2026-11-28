@@ -122,10 +122,19 @@ empty-interface type remains unbudgeted because it cannot amplify.
 A non-empty `DecodePath` shares one set of limits between path navigation and
 the selected value. Skipping an unknown field still charges any inline
 containers, but does not follow pointer targets or charge payload that is not
-materialized. Custom unmarshalers and low-level cursor traversal control and
-must bound their own work; `Reader.Verify` validates the complete data section
-and the original metadata graph, including unknown metadata fields, before
-those APIs are used with untrusted input.
+materialized. A skip also does not check the size of a scalar against its type.
+This is the same for the skipped value and for each scalar inside a skipped map
+or array, in reflection and in generated decoders. For example, a skipped
+`uint16` with a size of 3 bytes gives no error. Values that `DecodePath` passes
+on the way to the path, and a value whose offset is stored in a `uintptr`
+field, are skipped in the same way. Reflection decoding of the same value into
+a typed destination or `any` returns an error. The check before the allocation
+of a map or slice with 1,024 or more entries also checks every value in that
+container, including values that the decoder later skips. Custom unmarshalers
+and low-level cursor traversal control and must bound their own work;
+`Reader.Verify` validates the complete data section and the original metadata
+graph, including unknown metadata fields, before those APIs are used with
+untrusted input.
 
 ### Custom Struct Decoding
 

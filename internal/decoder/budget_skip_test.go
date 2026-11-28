@@ -119,14 +119,88 @@ func TestBudgetedSkipHeaders(t *testing.T) {
 		})
 	}
 	for _, data := range [][]byte{
-		{0xa3, 0, 0, 0}, {0xc5, 0, 0, 0, 0, 0}, // Invalid integer sizes.
-		{0x67, 0, 0, 0, 0, 0, 0, 0}, // Invalid float size.
-		{2, 7}, {0, 8}, {0, 9},      // Invalid bool, float32, and kind.
+		{0, 5}, {0, 6}, {0, 9}, // Container, end marker, and invalid kind.
 		{1, 0, 0x41, 'k', 0xa0}, // Extended type 0 is not a map.
 	} {
 		base := NewWithoutStringCache(data)
 		d := newBudgetedDecoder(&base)
 		_, err := d.nextValueOffsetBudgetedSlow(0, 1)
 		require.Error(t, err)
+	}
+}
+
+// A skip does not check the size of a scalar against its kind. This is the
+// same when the scalar is the skipped value and when it is inside a skipped
+// array or map, in reflection and in the skip that generated decoders use.
+func TestSkippedScalarSizeAtEveryDepth(t *testing.T) {
+	for _, scalar := range []struct {
+		name string
+		data []byte
+	}{
+		{"uint16 size 3", []byte{0xa3, 0xff, 0xff, 0xff}},
+		{"uint32 size 5", []byte{0xc5, 0, 0, 0, 0, 0}},
+		{"float64 size 3", []byte{0x63, 0xff, 0xff, 0xff}},
+		{"bool size 2", []byte{2, 7}},
+		{"float32 size 1", []byte{1, 8, 0}},
+		{"int32 size 5", []byte{5, 1, 0, 0, 0, 0, 0}},
+		{"uint64 size 9", append([]byte{9, 2}, make([]byte, 9)...)},
+		{"uint128 size 17", append([]byte{17, 3}, make([]byte, 17)...)},
+	} {
+		for _, depth := range []struct {
+			name   string
+			header []byte
+		}{
+			{"skipped value", nil},
+			{"in skipped array", []byte{1, 4}},
+			{"in skipped map", []byte{0xe1, 0x41, 'a'}},
+		} {
+			// The record is {"zz": V}. No destination has a zz field.
+			data := append([]byte{0xe1, 0x42, 'z', 'z'}, depth.header...)
+			data = append(data, scalar.data...)
+			t.Run(scalar.name+"/"+depth.name+"/reflection", func(t *testing.T) {
+				var result struct {
+					A string `maxminddb:"a"`
+				}
+				d := New(data)
+				require.NoError(t, d.Decode(0, &result))
+			})
+			t.Run(scalar.name+"/"+depth.name+"/any", func(t *testing.T) {
+				// A decoded value still gets the size check.
+				var result any
+				d := New(data)
+				require.Error(t, d.Decode(0, &result))
+			})
+			t.Run(scalar.name+"/"+depth.name+"/uintptr", func(t *testing.T) {
+				var result struct {
+					Offset uintptr `maxminddb:"zz"`
+				}
+				d := New(data)
+				require.NoError(t, d.Decode(0, &result))
+				require.Equal(t, uintptr(4), result.Offset)
+			})
+			// The record is {"zz": V, "b": "x"}. A wrong skip length breaks b.
+			record := append([]byte{0xe2}, data[1:]...)
+			record = append(record, 0x41, 'b', 0x41, 'x')
+			t.Run(scalar.name+"/"+depth.name+"/path", func(t *testing.T) {
+				var result string
+				d := New(record)
+				require.NoError(t, d.DecodePath(0, []any{"b"}, &result))
+				require.Equal(t, "x", result)
+			})
+			t.Run(scalar.name+"/"+depth.name+"/cursor", func(t *testing.T) {
+				entries, err := NewDecoder(NewDataDecoder(record), 0).Cursor().Map()
+				require.NoError(t, err)
+				_, value, ok := entries.Next(Cursor{})
+				require.True(t, ok)
+				next, err := value.Skip()
+				require.NoError(t, err)
+				key, value, ok := entries.Next(next)
+				require.True(t, ok)
+				require.Equal(t, "b", string(key))
+				result, _, err := value.ReadString()
+				require.NoError(t, err)
+				require.Equal(t, "x", result)
+			})
+		}
 	}
 }
