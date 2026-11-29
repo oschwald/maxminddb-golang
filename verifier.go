@@ -113,7 +113,7 @@ func (w *searchTreeWalker) verifyPointer(pointer, bitDepth uint) (uint8, error) 
 // Note: Verification traverses the entire database and may be slow on large files.
 // Each data record and the metadata section, including unknown metadata fields
 // and values after the metadata map, receives an independent set of decoder
-// operation limits while it is materialized for verification.
+// operation limits during verification.
 // A successful result applies only while the Reader's backing file or byte
 // slice remains unchanged.
 // The method is thread-safe and can be called on an active Reader.

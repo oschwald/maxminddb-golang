@@ -42,18 +42,27 @@ func VerifyMetadata(buffer []byte) error {
 // VerifyDataSection verifies the data section against the provided
 // offsets from the tree. Each top-level value must be a search-tree target.
 // A target can also be the start of a field nested in a top-level value.
+// Each record has its own budget. The verifier walks each value once where
+// the value is stored. For a pointer, dataVerifier.target walks a target that
+// costs more than maxRepeatedCost at most twice, and it charges the recorded
+// cost to each record that points to the target. It walks a smaller target
+// again for each pointer.
+//
+// There is one exception. Before the verifier walks a container of
+// containerPreflightValueCount values or more, validateContainerSize follows
+// each pointer in the container without the recorded targets. This work has
+// its own budget for each such container, and the container is at least
+// containerPreflightValueCount bytes long.
 func (d *ReflectionDecoder) VerifyDataSection(offsets map[uint]struct{}) error {
 	pointerCount := len(offsets)
+	verifier := dataVerifier{decoder: d, targets: map[uint32]verifiedTarget{}}
 
 	var offset uint
 	bufferLen := uint(len(d.buffer))
 	for offset < bufferLen {
-		var data any
-		rv := addressableValue{Value: reflect.ValueOf(&data).Elem()}
-		bounded := newBudgetedDecoder(d)
-		newOffset, err := bounded.decodeValue(offset, rv, 0)
+		newOffset, err := verifier.record(offset)
 		if err != nil {
-			return newDecodingErrorAt(withoutUnsetOffset(err), offset)
+			return d.decodeRecordError(offset, err)
 		}
 		if newOffset <= offset {
 			return mmdberrors.NewInvalidDatabaseError(
@@ -63,6 +72,13 @@ func (d *ReflectionDecoder) VerifyDataSection(offsets map[uint]struct{}) error {
 			)
 		}
 		if _, ok := offsets[offset]; !ok {
+			// Decode the value to show it in the error.
+			var data any
+			rv := addressableValue{Value: reflect.ValueOf(&data).Elem()}
+			bounded := newBudgetedDecoder(d)
+			if _, err := bounded.decodeValue(offset, rv, 0); err != nil {
+				return newDecodingErrorAt(withoutUnsetOffset(err), offset)
+			}
 			return mmdberrors.NewInvalidDatabaseError(
 				"found data (%v) at %v that the search tree does not point to",
 				data,
@@ -115,6 +131,192 @@ func (d *ReflectionDecoder) VerifyDataSection(offsets map[uint]struct{}) error {
 			pointerCount,
 		)
 	}
+	return nil
+}
+
+// decodeRecordError returns the error for a record that the verifier
+// rejected. It decodes the record, because the decoder reports the path of
+// the bad value.
+func (d *ReflectionDecoder) decodeRecordError(offset uint, verifyErr error) error {
+	var data any
+	rv := addressableValue{Value: reflect.ValueOf(&data).Elem()}
+	bounded := newBudgetedDecoder(d)
+	if _, err := bounded.decodeValue(offset, rv, 0); err != nil {
+		return newDecodingErrorAt(withoutUnsetOffset(err), offset)
+	}
+	return newDecodingErrorAt(verifyErr, offset)
+}
+
+// maxRepeatedCost is the largest cost, in budget bytes, of a pointer target
+// that the verifier walks again for each pointer to it.
+const maxRepeatedCost = 1024
+
+// dataVerifier checks data records without decoding them into Go values. It
+// accepts a record exactly when the reflection decoder decodes the record
+// into an any. The depth and budget rules must match decodeValueImpl,
+// unmarshalMap, unmarshalSlice, unmarshalPointer and decodeMap.
+type dataVerifier struct {
+	decoder *ReflectionDecoder
+	// targets has the offset of each recorded pointer target as its key. A
+	// pointer holds at most 32 bits.
+	targets map[uint32]verifiedTarget
+	// children and payload are the parts of the two budgets that remain for
+	// the current record.
+	children uint32
+	payload  uint32
+	// maxDepth is the greatest depth of a value that the verifier walked
+	// since target last reset it.
+	maxDepth int
+	// walks is the number of times that target walked a pointer target.
+	// Tests use it to check that pointers do not multiply the work.
+	walks uint
+}
+
+// verifiedTarget is the cost of a pointer target that the verifier walked.
+type verifiedTarget struct {
+	// payload and children are the parts of the two budgets that the target
+	// used.
+	payload  uint32
+	children uint32
+	// height is the depth of the deepest value in the target, relative to
+	// the target. The verifier rejects a depth above
+	// maximumDataStructureDepth.
+	height uint16
+	// depth is the greatest depth at which the target is known to be valid.
+	depth uint16
+}
+
+// record checks the top-level value at offset with a new budget and returns
+// the offset after it.
+func (v *dataVerifier) record(offset uint) (uint, error) {
+	v.children = decodeExpansionBudgetBytes >> decodeBudgetUnitShift
+	v.payload = decodePayloadBudgetBytes
+	v.maxDepth = 0
+	return v.value(offset, 0)
+}
+
+// value checks the value at offset and returns the offset after it.
+func (v *dataVerifier) value(offset uint, depth int) (uint, error) {
+	if depth > maximumDataStructureDepth {
+		return 0, mmdberrors.NewInvalidDatabaseError(
+			"exceeded maximum data structure depth; database is likely corrupt",
+		)
+	}
+	v.maxDepth = max(v.maxDepth, depth)
+
+	d := &v.decoder.DataDecoder
+	kind, size, dataOffset, err := d.decodeCtrlData(offset)
+	if err != nil {
+		return 0, err
+	}
+	switch kind {
+	case KindPointer:
+		pointer, next, err := d.decodePointer(size, dataOffset)
+		if err != nil {
+			return 0, err
+		}
+		return next, v.target(pointer, depth+1)
+	case KindMap, KindSlice:
+		return v.container(kind, size, dataOffset, depth+1)
+	default:
+		var scalars structuralValidator
+		next, err := scalars.validateScalar(kind, size, dataOffset, uint(len(d.buffer)))
+		if err != nil {
+			return 0, err
+		}
+		if kind == KindString || kind == KindBytes {
+			err = v.reservePayload(size)
+		}
+		return next, err
+	}
+}
+
+// target checks the pointer target at offset. If the target is known to be
+// valid at this depth, target charges the recorded cost. A budget fails on
+// the total that a value uses, so the charge fails exactly when a second
+// walk of the target would fail.
+func (v *dataVerifier) target(offset uint, depth int) error {
+	buffer := v.decoder.buffer
+	if offset < uint(len(buffer)) && Kind(buffer[offset]>>5) == KindPointer {
+		return mmdberrors.NewInvalidDatabaseError(
+			"invalid pointer to pointer at offset %d",
+			offset,
+		)
+	}
+	target, ok := v.targets[uint32(offset)]
+	if ok && depth <= int(target.depth) {
+		if target.children > v.children || target.payload > v.payload {
+			return errDecodedRecordTooLarge
+		}
+		v.children -= target.children
+		v.payload -= target.payload
+		v.maxDepth = max(v.maxDepth, depth+int(target.height))
+		return nil
+	}
+	children, payload, maxDepth := v.children, v.payload, v.maxDepth
+	v.maxDepth = depth
+	v.walks++
+	if _, err := v.value(offset, depth); err != nil {
+		return err
+	}
+	height := v.maxDepth - depth
+	v.maxDepth = max(v.maxDepth, maxDepth)
+	target = verifiedTarget{
+		payload:  payload - v.payload,
+		children: children - v.children,
+		height:   uint16(height),
+		// The target is also valid at each depth that keeps its deepest
+		// value in the limit. Stop one level before the limit, because the
+		// preflight of a large container can check the target of a key
+		// pointer one level below the deepest value. The verifier walks
+		// the target again at a greater depth.
+		depth: uint16(max(depth, maximumDataStructureDepth-height-1)),
+	}
+	if target.children<<decodeBudgetUnitShift+target.payload <= maxRepeatedCost {
+		// Do not record a small target. A database has many of them, and
+		// to walk one again is cheap.
+		return nil
+	}
+	v.targets[uint32(offset)] = target
+	return nil
+}
+
+// container checks the entries of a map or an array. offset is the offset of
+// the first entry.
+func (v *dataVerifier) container(kind Kind, size, offset uint, depth int) (uint, error) {
+	cost := containerCost(kind, size)
+	if cost > v.children {
+		return 0, errDecodedRecordTooLarge
+	}
+	v.children -= cost
+	if err := v.decoder.validateContainerSize(kind, size, offset, depth); err != nil {
+		return 0, err
+	}
+	for range size {
+		if kind == KindMap {
+			key, _, next, err := v.decoder.decodeKeyAt(offset)
+			if err != nil {
+				return 0, err
+			}
+			if err := v.reservePayload(uint(len(key))); err != nil {
+				return 0, err
+			}
+			offset = next
+		}
+		next, err := v.value(offset, depth)
+		if err != nil {
+			return 0, err
+		}
+		offset = next
+	}
+	return offset, nil
+}
+
+func (v *dataVerifier) reservePayload(size uint) error {
+	if size > uint(v.payload) {
+		return errDecodedRecordTooLarge
+	}
+	v.payload -= uint32(size)
 	return nil
 }
 
