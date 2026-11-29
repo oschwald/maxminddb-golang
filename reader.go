@@ -342,8 +342,9 @@ func (r *Reader) Close() error {
 // provided slice; callers must not modify it while the Reader is in use. Copy
 // the slice before calling OpenBytes if another component may modify it.
 // OpenBytes returns an InvalidDatabaseError if the metadata has an unsupported
-// binary format major version, IP version or record size, or a node count too
-// large for the buffer.
+// binary format major version, IP version or record size, a node count too
+// large for the buffer, or a repeated key in the metadata map or its
+// description map.
 func OpenBytes(buffer []byte, options ...ReaderOption) (*Reader, error) {
 	var opts readerOptions
 	for _, option := range options {
@@ -363,6 +364,11 @@ func OpenBytes(buffer []byte, options ...ReaderOption) (*Reader, error) {
 		decoder: decoder.NewWithoutStringCache(buffer[metadataStart:]),
 	}
 	err := reader.decoder.DecodeWithBudget(0, &reader.Metadata)
+	if err != nil {
+		return nil, err
+	}
+
+	err = reader.decoder.RejectRepeatedMetadataKeys(len(reader.Metadata.Description))
 	if err != nil {
 		return nil, err
 	}

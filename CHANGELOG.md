@@ -25,6 +25,11 @@
   The error for a `node_count` that overflows the search tree size is now
   "the MaxMind DB contains invalid metadata" instead of "database tree size
   would overflow".
+- `Open` and `OpenBytes` now return an `InvalidDatabaseError` for a database
+  whose metadata map or metadata `description` map repeats a key. Before, such
+  a database opened. For a repeated field such as `node_count` or
+  `record_size`, the reader used the last value. Other readers can use the
+  first value, so two readers could read the same file differently.
 - `maxminddb-gen` now rejects an `-output` path that the package build would
   not compile: a file outside the current package directory, a file without a
   `.go` extension, a `_test.go` file, a file whose name starts with `.` or

@@ -12,6 +12,7 @@ func TestBadDataFixtures(t *testing.T) {
 	tests := []struct {
 		name             string
 		openError        string
+		openInvalid      bool
 		verifyError      string
 		lookupIP         string
 		lookupError      string
@@ -72,6 +73,26 @@ func TestBadDataFixtures(t *testing.T) {
 			iterateDecodeErr: "maximum decoded record size",
 		},
 		{
+			name:        "libmaxminddb/libmaxminddb-repeated-description-key.mmdb",
+			openError:   `repeated key "en" in the metadata description map`,
+			openInvalid: true,
+		},
+		{
+			name:        "libmaxminddb/libmaxminddb-repeated-metadata-key.mmdb",
+			openError:   `repeated key "database_type" in the metadata map`,
+			openInvalid: true,
+		},
+		{
+			name:        "libmaxminddb/libmaxminddb-repeated-node-count.mmdb",
+			openError:   `repeated key "node_count" in the metadata map`,
+			openInvalid: true,
+		},
+		{
+			name:        "libmaxminddb/libmaxminddb-repeated-pointer-key.mmdb",
+			openError:   `repeated key "database_type" in the metadata map`,
+			openInvalid: true,
+		},
+		{
 			name:         "libmaxminddb/libmaxminddb-uint64-max-epoch.mmdb",
 			verifyError:  "description - Expected: non-empty map",
 			iterateCount: 2,
@@ -129,6 +150,10 @@ func TestBadDataFixtures(t *testing.T) {
 			reader, err := Open(badDataFile(tt.name))
 			if tt.openError != "" {
 				require.ErrorContains(t, err, tt.openError)
+				if tt.openInvalid {
+					var invalidErr InvalidDatabaseError
+					require.ErrorAs(t, err, &invalidErr)
+				}
 				return
 			}
 
