@@ -133,6 +133,9 @@ var metadataStartMarker = []byte("\xAB\xCD\xEFMaxMind.com")
 
 var errInvalidIPAddress = errors.New("invalid IP address")
 
+// A package variable keeps LookupOffset within the inlining budget.
+var errLookupOffsetRange = errors.New("offset passed to LookupOffset is outside the data section")
+
 // mmapCleanup holds the data needed to safely cleanup memory-mapped files.
 type mmapCleanup struct {
 	hasMapped *atomic.Bool
@@ -470,9 +473,14 @@ func (r *Reader) Lookup(ip netip.Addr) Result {
 
 // LookupOffset returns the Result for the specified offset. Note that
 // netip.Prefix returned by Networks will be invalid when using LookupOffset.
+// The Result has an error if the offset is outside the data section. The
+// offset of a Result that was not found is accepted.
 func (r *Reader) LookupOffset(offset uintptr) Result {
 	if r.buffer == nil {
 		return Result{err: errors.New("cannot call LookupOffset on a closed database")}
+	}
+	if uint(offset) >= r.dataSectionSize && uint(offset) != notFound {
+		return Result{err: errLookupOffsetRange}
 	}
 
 	return Result{reader: r, offset: uint(offset)}

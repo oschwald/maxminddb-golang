@@ -1061,6 +1061,47 @@ func TestUsingClosedDatabase(t *testing.T) {
 	assert.Zero(t, reader.dataSectionSize)
 }
 
+func TestLookupOffsetRejectsOutOfRangeOffset(t *testing.T) {
+	reader, err := Open(testFile("MaxMind-DB-test-decoder.mmdb"))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, reader.Close()) })
+
+	for _, offset := range []uintptr{
+		uintptr(reader.dataSectionSize),
+		uintptr(notFound) - 1,
+	} {
+		result := reader.LookupOffset(offset)
+		require.EqualError(
+			t,
+			result.Err(),
+			"offset passed to LookupOffset is outside the data section",
+		)
+		// The argument is wrong, not the database.
+		var invalidDB InvalidDatabaseError
+		require.NotErrorAs(t, result.Err(), &invalidDB)
+		require.False(t, result.Found())
+
+		var record any
+		require.ErrorIs(t, result.Decode(&record), result.Err())
+		require.ErrorIs(t, result.DecodePath(&record, "utf8_string"), result.Err())
+		require.Nil(t, record)
+	}
+
+	// The last byte of the data section is in range.
+	result := reader.LookupOffset(uintptr(reader.dataSectionSize) - 1)
+	require.NoError(t, result.Err())
+	require.True(t, result.Found())
+
+	// LookupOffset accepts the offset of a not found Result.
+	notFoundResult := reader.Lookup(netip.MustParseAddr("2001:db8::"))
+	require.NoError(t, notFoundResult.Err())
+	require.False(t, notFoundResult.Found())
+
+	result = reader.LookupOffset(notFoundResult.Offset())
+	require.NoError(t, result.Err())
+	require.False(t, result.Found())
+}
+
 func TestLookupRejectsInvalidAddress(t *testing.T) {
 	for _, recordSize := range []uint{24, 28, 32} {
 		t.Run(fmt.Sprintf("%d-bit", recordSize), func(t *testing.T) {
@@ -1499,6 +1540,41 @@ func BenchmarkTestDatabaseCityLookup(b *testing.B) {
 		}
 		i++
 	}
+}
+
+func BenchmarkTestDatabaseLookupOffset(b *testing.B) {
+	db, addresses := openTestDatabaseBenchmark(b)
+
+	offsets := make([]uintptr, len(addresses))
+	for i, address := range addresses {
+		lookupResult := db.Lookup(address)
+		require.NoError(b, lookupResult.Err())
+		require.True(b, lookupResult.Found())
+		offsets[i] = lookupResult.Offset()
+	}
+
+	b.Run("Lookup", func(b *testing.B) {
+		var i uint
+		for b.Loop() {
+			lookupResult := db.LookupOffset(offsets[i%uint(len(offsets))])
+			if err := lookupResult.Err(); err != nil {
+				b.Fatal(err)
+			}
+			i++
+		}
+	})
+
+	b.Run("Decode", func(b *testing.B) {
+		var result benchmarkCity
+		var i uint
+		for b.Loop() {
+			lookupResult := db.LookupOffset(offsets[i%uint(len(offsets))])
+			if err := lookupResult.Decode(&result); err != nil {
+				b.Fatal(err)
+			}
+			i++
+		}
+	})
 }
 
 func BenchmarkTestDatabaseInterfaceLookup(b *testing.B) {
