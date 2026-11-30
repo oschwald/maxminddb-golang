@@ -346,6 +346,12 @@ func (d *ReflectionDecoder) reserveExactPayload(size uint) error {
 // reserved the skipped values themselves; only containers discovered inside
 // those values add work here. Skipped scalar payload is never materialized and
 // therefore does not consume the payload allowance.
+//
+// A skip does not check the size of a scalar against its kind, at any depth.
+// It checks only that the payload is inside the buffer. DataDecoder.nextValueOffset
+// follows the same rule, so reflection and generated decoders agree on scalar
+// sizes. They differ on unknown kinds: this skip rejects them inside a
+// container, and nextValueOffset does not.
 func (d *ReflectionDecoder) nextValueOffsetBudgeted(
 	offset uint,
 	numberToSkip uint,
@@ -354,6 +360,9 @@ func (d *ReflectionDecoder) nextValueOffsetBudgeted(
 		ctrlByte := d.buffer[offset]
 		kind := Kind(ctrlByte >> 5)
 		size := uint(ctrlByte & 0x1f)
+		// The size conditions do not change the result, because the slow
+		// path accepts the other sizes too. A switch without them measured
+		// up to 5% slower in BenchmarkUintptrOffset.
 		switch kind {
 		case KindPointer, KindString, KindBytes:
 			return d.nextValueOffset(offset, 1)
@@ -396,7 +405,6 @@ func (d *ReflectionDecoder) structFieldValueIsInlineContainer(offset uint) bool 
 }
 
 //go:noinline
-//nolint:gocyclo // The kind switch keeps scalar validation and container charging in one pass.
 func (d *ReflectionDecoder) nextValueOffsetBudgetedSlow(
 	offset uint,
 	numberToSkip uint,
@@ -442,58 +450,9 @@ func (d *ReflectionDecoder) nextValueOffsetBudgetedSlow(
 			}
 			numberToSkip += size
 		case KindBool:
-			if size > 1 {
-				return 0, mmdberrors.NewInvalidDatabaseError("invalid bool size: %d", size)
-			}
-		case KindFloat64:
-			if size != 8 {
-				return 0, mmdberrors.NewInvalidDatabaseError("invalid Float64 size: %d", size)
-			}
-			if !hasBufferRange(bufferLen, newOffset, size) {
-				return 0, mmdberrors.NewOffsetError()
-			}
-			newOffset += size
-		case KindFloat32:
-			if size != 4 {
-				return 0, mmdberrors.NewInvalidDatabaseError("invalid Float32 size: %d", size)
-			}
-			if !hasBufferRange(bufferLen, newOffset, size) {
-				return 0, mmdberrors.NewOffsetError()
-			}
-			newOffset += size
-		case KindInt32, KindUint32:
-			if size > 4 {
-				return 0, mmdberrors.NewInvalidDatabaseError("invalid %s size: %d", kind, size)
-			}
-			if !hasBufferRange(bufferLen, newOffset, size) {
-				return 0, mmdberrors.NewOffsetError()
-			}
-			newOffset += size
-		case KindUint16:
-			if size > 2 {
-				return 0, mmdberrors.NewInvalidDatabaseError("invalid Uint16 size: %d", size)
-			}
-			if !hasBufferRange(bufferLen, newOffset, size) {
-				return 0, mmdberrors.NewOffsetError()
-			}
-			newOffset += size
-		case KindUint64:
-			if size > 8 {
-				return 0, mmdberrors.NewInvalidDatabaseError("invalid Uint64 size: %d", size)
-			}
-			if !hasBufferRange(bufferLen, newOffset, size) {
-				return 0, mmdberrors.NewOffsetError()
-			}
-			newOffset += size
-		case KindUint128:
-			if size > 16 {
-				return 0, mmdberrors.NewInvalidDatabaseError("invalid Uint128 size: %d", size)
-			}
-			if !hasBufferRange(bufferLen, newOffset, size) {
-				return 0, mmdberrors.NewOffsetError()
-			}
-			newOffset += size
-		case KindString, KindBytes:
+			// The size bits hold the value. A bool has no payload.
+		case KindFloat64, KindFloat32, KindInt32, KindUint32, KindUint16,
+			KindUint64, KindUint128, KindString, KindBytes:
 			if !hasBufferRange(bufferLen, newOffset, size) {
 				return 0, mmdberrors.NewOffsetError()
 			}

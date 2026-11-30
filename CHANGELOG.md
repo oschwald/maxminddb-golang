@@ -91,6 +91,17 @@
 - `maxminddb-gen` now adds a `cgo` build constraint to its output when an
   input file imports `"C"`. Before, a build with `CGO_ENABLED=0` dropped the
   input file but kept the generated file, and failed on the undefined types.
+- Reflection decoding no longer checks the size of a scalar that it skips,
+  at any depth. Before, a scalar with an invalid size, such as a `uint16`
+  with a size of 3 bytes, gave no error when it was the value of an unknown
+  struct field, but gave an `InvalidDatabaseError` when it was inside a
+  skipped map or array. Now neither case gives an error, as in generated
+  decoders. The same rule now applies to the values that `DecodePath` passes
+  on the way to the path, and to a value whose offset is stored in a
+  `uintptr` field. Before, these two cases returned the error at every
+  depth. `Reader.Verify` still rejects these values. The check before the
+  allocation of a map or slice with 1,024 or more entries also still rejects
+  them.
 
 ## 2.9.1 - 2026-11-15
 
