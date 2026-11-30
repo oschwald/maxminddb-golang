@@ -16,6 +16,35 @@
   unmarshaler through the parent. For example, this happened when two such
   fields have conflicting methods. Decoding now returns an error when the
   record has the key for that field.
+- Fixed the decoder not calling a custom unmarshaler that an anonymous struct
+  gets from an embedded field, such as `struct{ Label }` where `*Label` has
+  `UnmarshalMaxMindDB`. Before, the decoder called the method only when the
+  anonymous struct was the value passed to `Decode`. As a struct field, a
+  slice element, a map key or value, a `DecodePath` result, or behind a
+  further pointer or an interface value, the decoder used default struct
+  decoding. Now it calls the method in these places too, as it does for a
+  named struct type, except in the cases below. The method
+  decodes the whole value, so the decoder no longer fills the other fields of
+  such an anonymous struct. If the method comes through a nil embedded
+  pointer of the anonymous struct itself, such as in `struct{ *Label }`, the
+  decoder sets that pointer to a new value before it calls the method. In
+  every other case where a nil embedded pointer or interface may be on the
+  way to the method, the decoder uses default struct decoding, as before.
+  This includes a nil pointer inside an embedded named type, a nil embedded
+  interface or one that holds such a value, a nil pointer that the decoder
+  cannot set, and a nil pointer when it cannot tell which embedded field the
+  method comes from. A method that comes through more than 32 levels of
+  embedded fields also uses default struct decoding, even when nothing on the
+  way is nil. An unexported embedded field of such an anonymous struct
+  type, as through a type alias, also uses default struct decoding. When the
+  value passed to `Decode` has the method itself, `Decode` calls it directly,
+  as before. Named struct types are unchanged.
+- The 2 MiB limit on decoded record data now includes a map key that a custom
+  unmarshaler decodes into a key type that is not a string type, such as
+  `type Key struct{ Label }`. Before, the limit included a key that a custom
+  unmarshaler decodes only when the key type was a string type. The limit
+  still does not include a key that a custom unmarshaler decodes into a
+  pointer key type, such as `map[*Key]V`.
 - `Open` and `OpenBytes` now return an `InvalidDatabaseError` for a database
   whose metadata has a `binary_format_major_version` other than 2, an
   `ip_version` other than 4 or 6, or a `record_size` other than 24, 28 or 32.

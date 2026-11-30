@@ -760,18 +760,9 @@ func (d *ReflectionDecoder) decodeValueImpl(
 	// implement one of the interfaces. Struct decoding passes
 	// checkUnmarshaler=false when the per-field precomputation established the
 	// destination cannot match, avoiding reflective type assertions entirely.
-	if checkUnmarshaler && result.CanAddr() && mayImplementUnmarshaler(result.Type()) {
-		// A named field from an unexported embedded struct can be set
-		// through its exported fields, but a pointer to it cannot be
-		// converted to an interface, so its unmarshaler cannot be called.
-		if !result.CanInterface() {
-			allocated.rollback()
-			return 0, fmt.Errorf(
-				"cannot decode into unexported embedded field of type %s: its type has a custom unmarshaler",
-				result.Type(),
-			)
-		}
-		if next, handled, err := d.tryCustomUnmarshal(offset, result.Addr()); handled {
+	if checkUnmarshaler && result.CanAddr() {
+		next, handled, err := d.tryCustomUnmarshalField(offset, result.Value, &allocated)
+		if handled {
 			if err != nil {
 				allocated.rollback()
 			}
@@ -798,6 +789,42 @@ func (d *ReflectionDecoder) decodeValueImpl(
 		allocated.rollback()
 	}
 	return next, err
+}
+
+// tryCustomUnmarshalField is tryCustomUnmarshal for the addressable value
+// result, when the type of result might implement an unmarshaler. It first
+// prepares an unnamed struct with prepareUnnamedReceiver, and it reports
+// handled as false when the struct must be decoded by its fields.
+func (d *ReflectionDecoder) tryCustomUnmarshalField(
+	offset uint,
+	result reflect.Value,
+	allocated *allocatedPointers,
+) (uint, bool, error) {
+	t := result.Type()
+	kind := result.Kind()
+	named := t.PkgPath() != ""
+	if !mayImplementUnmarshalerNamed(t, kind, named) {
+		return 0, false, nil
+	}
+	// A named field from an unexported embedded struct can be set through its
+	// exported fields, but a pointer to it cannot be converted to an
+	// interface, so its unmarshaler cannot be called.
+	if !result.CanInterface() {
+		// An unnamed struct falls back to decoding by its fields, which can
+		// still set its exported fields, as before.
+		if !named {
+			return 0, false, nil
+		}
+		return 0, true, fmt.Errorf(
+			"cannot decode into unexported embedded field of type %s: its type has a custom unmarshaler",
+			t,
+		)
+	}
+	if kind == reflect.Struct && !named &&
+		!prepareUnnamedReceiver(result, t, allocated) {
+		return 0, false, nil
+	}
+	return d.tryCustomUnmarshal(offset, result.Addr())
 }
 
 func (d *ReflectionDecoder) tryCustomUnmarshal(
@@ -1576,9 +1603,11 @@ func (d *ReflectionDecoder) decodeMap(
 	mapType := result.Type()
 	keyType := mapType.Key()
 	keyKind := keyType.Kind()
-	customKey := keyType != stringType && keyKind == reflect.String &&
+	customKey := keyType != stringType && keyKind != reflect.Interface &&
 		reflect.PointerTo(keyType).NumMethod() != 0 &&
 		mayImplementUnmarshaler(keyType)
+	// An unnamed struct key may get its unmarshaler from an embedded field.
+	preparedKey := keyKind == reflect.Struct && keyType.PkgPath() == ""
 	plainStringKey := keyKind == reflect.String && !customKey
 	elemType := mapType.Elem()
 	if result.IsNil() {
@@ -1616,13 +1645,15 @@ func (d *ReflectionDecoder) decodeMap(
 			if err != nil {
 				return 0, err
 			}
-			// Custom callbacks bypass reflection's payload accounting.
-			if customKey && d.budgetRemaining != 0 {
-				if err := d.reserveExactPayload(uint(len(rawKey))); err != nil {
-					return 0, err
+			if customKey && (!preparedKey ||
+				prepareUnnamedReceiver(keyValue.Value, keyType, nil)) {
+				// Custom callbacks bypass reflection's payload accounting.
+				// The fallback below charges the key itself.
+				if d.budgetRemaining != 0 {
+					if err := d.reserveExactPayload(uint(len(rawKey))); err != nil {
+						return 0, err
+					}
 				}
-			}
-			if customKey {
 				err = d.unmarshalValidatedMapKey(keyOffset, keyValue.Addr())
 			} else {
 				// Preserve destination-type errors after decodeKey has validated
@@ -2623,10 +2654,34 @@ var (
 	fieldsMap        sync.Map
 	sliceElemMap     sync.Map
 	unmarshalerCache sync.Map
+	// unmarshalerPathCache maps a promotionKey to the result of
+	// promotionFor.
+	unmarshalerPathCache sync.Map
+	// unmarshalerPromotionCache maps an unnamed struct type to the result of
+	// unmarshalerPromotion.
+	unmarshalerPromotionCache sync.Map
 )
 
 func mayImplementUnmarshaler(t reflect.Type) bool {
-	if t.PkgPath() == "" || t.Kind() == reflect.Interface {
+	return mayImplementUnmarshalerOfKind(t, t.Kind())
+}
+
+// mayImplementUnmarshalerOfKind is mayImplementUnmarshaler for a caller that
+// already has t.Kind(). The decode path uses it to avoid a Kind call.
+func mayImplementUnmarshalerOfKind(t reflect.Type, kind reflect.Kind) bool {
+	return mayImplementUnmarshalerNamed(t, kind, t.PkgPath() != "")
+}
+
+// mayImplementUnmarshalerNamed is mayImplementUnmarshalerOfKind for a caller
+// that already knows whether t is a named type.
+func mayImplementUnmarshalerNamed(t reflect.Type, kind reflect.Kind, named bool) bool {
+	// A pointer to an unnamed struct can implement an unmarshaler through an
+	// embedded field. A pointer to another unnamed type cannot.
+	if !named {
+		if kind != reflect.Struct {
+			return false
+		}
+	} else if kind == reflect.Interface {
 		return false
 	}
 
@@ -2638,6 +2693,312 @@ func mayImplementUnmarshaler(t reflect.Type) bool {
 	implements := pointer.Implements(cursorUnmarshalerType) || pointer.Implements(unmarshalerType)
 	unmarshalerCache.Store(t, implements)
 	return implements
+}
+
+// prepareUnnamedReceiver readies v, a value of the unnamed struct type t,
+// before the decoder calls an unmarshaler that the struct gets from an
+// embedded field. Go runs such a method on the embedded field that declares
+// it, so a nil embedded pointer or interface on the way to that field would be
+// a nil receiver. Decode does not use the function for the value passed to
+// it, which it has always given to such a method directly. Named types are
+// left as they are, so callers check for one first.
+//
+// When no embedded pointer or interface that could be on the way is nil, the
+// function changes nothing and returns true. Otherwise, when it knows the way
+// and the only nil field on it is an embedded pointer of v itself, it sets
+// that pointer to a new value, records it in allocated, if allocated is not
+// nil, and returns true. It returns false, with nothing allocated, when the
+// way goes through a nil interface, a nil pointer that it cannot set, or a nil
+// pointer inside an embedded named type, or when it does not know the way.
+// The caller then decodes the struct by its fields, as it did before the
+// decoder called promoted unmarshalers on unnamed structs.
+//
+// A named type on the way may both declare the method and embed a field that
+// has it. reflect cannot tell that apart from a type that only promotes the
+// method, so the function never sets a pointer inside a named type, which
+// could change what the method sees.
+func prepareUnnamedReceiver(
+	v reflect.Value,
+	t reflect.Type,
+	allocated *allocatedPointers,
+) bool {
+	info := unmarshalerPromotion(t)
+	if info.complete && !anyNilOnPaths(v, info.risky, info.name, 0) {
+		return true
+	}
+	if !info.known {
+		return false
+	}
+	var set []reflect.Value
+	for k, i := range info.path {
+		field := v.Field(i)
+		switch field.Kind() {
+		case reflect.Pointer:
+			if field.IsNil() {
+				// Only the first field of path is certainly on the way. A
+				// named type below it may declare the method itself, so a nil
+				// pointer there may not be on the way, and setting it could
+				// change what the method sees.
+				if k > 0 || !field.CanSet() {
+					undoPointers(set)
+					return false
+				}
+				field.Set(reflect.New(field.Type().Elem()))
+				set = append(set, field)
+			}
+			field = field.Elem()
+		case reflect.Interface:
+			if nilReceiverInterface(field, info.name, 0) {
+				undoPointers(set)
+				return false
+			}
+		default:
+		}
+		v = field
+	}
+	if allocated != nil {
+		for _, pointer := range set {
+			allocated.record(pointer)
+		}
+	}
+	return true
+}
+
+// undoPointers sets the pointers in set back to nil, in reverse order.
+func undoPointers(set []reflect.Value) {
+	for _, pointer := range slices.Backward(set) {
+		pointer.SetZero()
+	}
+}
+
+// nilReceiverInterface reports whether calling the method name through the
+// embedded interface value v could have a nil receiver: v holds nothing, holds
+// a nil pointer, or holds a struct that could get the method through a nil
+// embedded pointer or interface. depth bounds the search through structs that
+// embed interfaces.
+func nilReceiverInterface(v reflect.Value, name string, depth int) bool {
+	if v.IsNil() {
+		return true
+	}
+	e := v.Elem()
+	if e.Kind() == reflect.Pointer {
+		if e.IsNil() {
+			return true
+		}
+		e = e.Elem()
+	}
+	if e.Kind() != reflect.Struct {
+		return false
+	}
+	if depth >= maxPromotionDepth {
+		return true
+	}
+	info := promotionFor(e.Type(), name)
+	return !info.complete || anyNilOnPaths(e, info.risky, name, depth+1)
+}
+
+// anyNilOnPaths reports whether an embedded pointer or interface at the end of
+// any of paths, or a pointer on the way to one, is nil in v. An interface also
+// counts when nilReceiverInterface reports it.
+func anyNilOnPaths(v reflect.Value, paths [][]int, name string, depth int) bool {
+	for _, path := range paths {
+		current := v
+		for _, i := range path {
+			field := current.Field(i)
+			switch field.Kind() {
+			case reflect.Pointer:
+				if field.IsNil() {
+					return true
+				}
+				field = field.Elem()
+			case reflect.Interface:
+				if nilReceiverInterface(field, name, depth) {
+					return true
+				}
+			default:
+			}
+			current = field
+		}
+	}
+	return false
+}
+
+// promotionInfo describes how an unnamed struct gets its unmarshaler method.
+type promotionInfo struct {
+	// name is the name of the method.
+	name string
+	// path holds the field indexes to the embedded field whose type declares
+	// the method, when known is true. The way to the method may stop at an
+	// earlier field of path, whose type declares the method too.
+	path []int
+	// risky holds the paths to every embedded pointer or interface field that
+	// the method could come through. It is complete only when the search
+	// covered every such field.
+	risky    [][]int
+	known    bool
+	complete bool
+}
+
+// promotionKey is the key of unmarshalerPathCache.
+type promotionKey struct {
+	t    reflect.Type
+	name string
+}
+
+const (
+	// maxPromotionDepth bounds the search in unmarshalerPromotion. It also
+	// stops the search on types that embed themselves through a pointer.
+	maxPromotionDepth = 32
+	// maxPromotionFields bounds the number of fields the search visits.
+	maxPromotionFields = 256
+)
+
+// unmarshalerPromotion returns how the unnamed struct t gets the unmarshaler
+// method that the decoder would call on a pointer to t. The result is cached.
+//
+// The reflect package does not say whether a named struct type declares a
+// method or gets it from one of its own embedded fields. methodDeclaringType
+// is sure that a type declares the method only when none of its embedded
+// fields has it. For a type it is not sure about, the search covers both its
+// own declaration and its embedded fields.
+//
+// For risky, the search visits every embedded field that has the method,
+// level by level, and goes into each one that does not surely declare it.
+// Every way to the method goes through those fields.
+//
+// For path, the search goes down one struct at a time. At each level, every
+// way to the method goes through the embedded fields that have it. With one
+// such field, the method comes through it: the search stops there if the
+// field's type surely declares the method, and goes into the field otherwise.
+// With several, Go takes the one that declares the method at this level,
+// which is unique because Implements reported no ambiguity, so the search
+// stops at a field that surely declares it and gives up otherwise. The way to
+// the method is a prefix of path that always includes its first field.
+func unmarshalerPromotion(t reflect.Type) promotionInfo {
+	if cached, ok := unmarshalerPromotionCache.Load(t); ok {
+		return cached.(promotionInfo)
+	}
+	// tryCustomUnmarshal prefers CursorUnmarshaler, so the search must look
+	// for its method when t has it.
+	name := unmarshalerType.Method(0).Name
+	if reflect.PointerTo(t).Implements(cursorUnmarshalerType) {
+		name = cursorUnmarshalerType.Method(0).Name
+	}
+	actual, _ := unmarshalerPromotionCache.LoadOrStore(t, promotionFor(t, name))
+	return actual.(promotionInfo)
+}
+
+// promotionFor is unmarshalerPromotion for the method name of the struct type
+// t, which may be named.
+func promotionFor(t reflect.Type, name string) promotionInfo {
+	key := promotionKey{t: t, name: name}
+	if cached, ok := unmarshalerPathCache.Load(key); ok {
+		return cached.(promotionInfo)
+	}
+	info := promotionInfo{name: name}
+	info.path, info.known = knownPromotionPath(t, name)
+	info.risky, info.complete = riskyPromotionFields(t, name)
+	actual, _ := unmarshalerPathCache.LoadOrStore(key, info)
+	return actual.(promotionInfo)
+}
+
+func knownPromotionPath(t reflect.Type, name string) ([]int, bool) {
+	var path []int
+	current := t
+	for range maxPromotionDepth {
+		var candidates, declaring []int
+		var inner reflect.Type
+		for i := range current.NumField() {
+			field := current.Field(i)
+			if !field.Anonymous || !typeHasMethod(field.Type, name) {
+				continue
+			}
+			candidates = append(candidates, i)
+			fieldType, declares := methodDeclaringType(field.Type, name)
+			if declares {
+				declaring = append(declaring, i)
+			}
+			inner = fieldType
+		}
+		switch {
+		case len(declaring) == 1:
+			path = append(path, declaring[0])
+			return path, true
+		case len(candidates) == 1 && len(declaring) == 0:
+			// The method comes through this field, but its type may declare
+			// the method itself, so the way may stop here.
+			path = append(path, candidates[0])
+			current = inner
+		default:
+			return nil, false
+		}
+	}
+	return nil, false
+}
+
+func riskyPromotionFields(t reflect.Type, name string) ([][]int, bool) {
+	type node struct {
+		t    reflect.Type
+		path []int
+	}
+	var risky [][]int
+	visited := 0
+	level := []node{{t: t}}
+	for range maxPromotionDepth {
+		if len(level) == 0 {
+			return risky, true
+		}
+		var next []node
+		for _, n := range level {
+			for i := range n.t.NumField() {
+				field := n.t.Field(i)
+				if !field.Anonymous || !typeHasMethod(field.Type, name) {
+					continue
+				}
+				visited++
+				if visited > maxPromotionFields {
+					return nil, false
+				}
+				path := append(slices.Clip(n.path), i)
+				if kind := field.Type.Kind(); kind == reflect.Pointer || kind == reflect.Interface {
+					risky = append(risky, path)
+				}
+				if inner, declares := methodDeclaringType(field.Type, name); !declares {
+					next = append(next, node{t: inner, path: path})
+				}
+			}
+		}
+		level = next
+	}
+	return risky, len(level) == 0
+}
+
+// typeHasMethod reports whether an addressable embedded field of type t gives
+// its parent the method name.
+func typeHasMethod(t reflect.Type, name string) bool {
+	if kind := t.Kind(); kind != reflect.Pointer && kind != reflect.Interface {
+		t = reflect.PointerTo(t)
+	}
+	_, ok := t.MethodByName(name)
+	return ok
+}
+
+// methodDeclaringType reports whether the embedded field type t declares the
+// method name itself, as unmarshalerPromotion decides it. When it does
+// not, it returns the struct type to search next.
+func methodDeclaringType(t reflect.Type, name string) (reflect.Type, bool) {
+	if t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	if t.Kind() != reflect.Struct {
+		return t, true
+	}
+	for field := range t.Fields() {
+		if field.Anonymous && typeHasMethod(field.Type, name) {
+			return t, false
+		}
+	}
+	return t, true
 }
 
 func cachedFields(result reflect.Value) *fieldsType {
@@ -2985,7 +3346,8 @@ func isFastDecodeType(t reflect.Type) bool {
 
 func typeMayImplementUnmarshaler(t reflect.Type) bool {
 	unwrapped := unwrapPtrType(t)
-	return unwrapped.Kind() == reflect.Interface || mayImplementUnmarshaler(unwrapped)
+	kind := unwrapped.Kind()
+	return kind == reflect.Interface || mayImplementUnmarshalerOfKind(unwrapped, kind)
 }
 
 // unwrapPtrType strips all pointer indirection from t and returns the
