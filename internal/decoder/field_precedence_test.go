@@ -2,6 +2,7 @@ package decoder
 
 import (
 	"encoding/hex"
+	"math/big"
 	"reflect"
 	"testing"
 
@@ -536,4 +537,211 @@ func TestUnexportedTaggedEmbeddedStructWithUnmarshalerField(t *testing.T) {
 	d := New(data)
 	require.NoError(t, d.Decode(0, &got))
 	assert.Equal(t, "x", got.A.V)
+}
+
+type unexportedEmbeddedPointerTarget struct {
+	S string `maxminddb:"s"`
+}
+
+type unexportedBigIntAlias = big.Int
+
+type unexportedEmbeddedPointerInt int
+
+type UnexportedEmbeddedPointerParent struct {
+	*unexportedEmbeddedPointerTarget
+}
+
+// TestUnexportedEmbeddedPointer tests an embedded pointer to an unexported
+// struct. Reflection cannot set such a pointer, so decoding returns an error
+// when the pointer is nil and the record has a key for one of its fields.
+func TestUnexportedEmbeddedPointer(t *testing.T) {
+	// {"s": "x", "n": 5}
+	data, err := hex.DecodeString("e241734178416ea105")
+	require.NoError(t, err)
+	// {"e": {"s": "x"}}
+	taggedData, err := hex.DecodeString("e14165e141734178")
+	require.NoError(t, err)
+
+	type record struct {
+		*unexportedEmbeddedPointerTarget
+
+		N uint `maxminddb:"n"`
+	}
+	type taggedRecord struct {
+		*unexportedEmbeddedPointerTarget `maxminddb:"e"`
+	}
+
+	t.Run("nil pointer with matching key", func(t *testing.T) {
+		var got record
+		d := New(data)
+		require.EqualError(
+			t,
+			d.Decode(0, &got),
+			"at offset 0, path /s: cannot set embedded pointer to unexported struct type "+
+				"decoder.unexportedEmbeddedPointerTarget",
+		)
+	})
+
+	t.Run("nil pointer without matching key", func(t *testing.T) {
+		// {"n": 5}
+		data, err := hex.DecodeString("e1416ea105")
+		require.NoError(t, err)
+
+		var got record
+		d := New(data)
+		require.NoError(t, d.Decode(0, &got))
+		assert.Nil(t, got.unexportedEmbeddedPointerTarget)
+		assert.Equal(t, uint(5), got.N)
+	})
+
+	t.Run("pointer set by the caller", func(t *testing.T) {
+		got := record{unexportedEmbeddedPointerTarget: &unexportedEmbeddedPointerTarget{}}
+		d := New(data)
+		require.NoError(t, d.Decode(0, &got))
+		assert.Equal(t, "x", got.S)
+		assert.Equal(t, uint(5), got.N)
+	})
+
+	t.Run("nil pointer below an exported embedded pointer", func(t *testing.T) {
+		var got struct {
+			*UnexportedEmbeddedPointerParent
+		}
+		d := New(data)
+		require.EqualError(
+			t,
+			d.Decode(0, &got),
+			"at offset 0, path /s: cannot set embedded pointer to unexported struct type "+
+				"decoder.unexportedEmbeddedPointerTarget",
+		)
+		// As in encoding/json/v2, the exported pointer above the failed
+		// one stays allocated.
+		assert.NotNil(t, got.UnexportedEmbeddedPointerParent)
+	})
+
+	t.Run("nil pointer below an embedded struct value", func(t *testing.T) {
+		var got struct {
+			UnexportedEmbeddedPointerParent
+		}
+		d := New(data)
+		require.EqualError(
+			t,
+			d.Decode(0, &got),
+			"at offset 0, path /s: cannot set embedded pointer to unexported struct type "+
+				"decoder.unexportedEmbeddedPointerTarget",
+		)
+	})
+
+	// This is existing behavior, kept on purpose. encoding/json/v2 rejects
+	// this type. The decoder drops the value.
+	t.Run("pointer to an unexported type that is not a struct", func(t *testing.T) {
+		var got struct {
+			*unexportedEmbeddedPointerInt `maxminddb:"s"`
+
+			N uint `maxminddb:"n"`
+		}
+		d := New(data)
+		require.NoError(t, d.Decode(0, &got))
+		assert.Nil(t, got.unexportedEmbeddedPointerInt)
+		assert.Equal(t, uint(5), got.N)
+	})
+
+	t.Run("nil pointer shadows a later embedded struct", func(t *testing.T) {
+		type Other struct {
+			S string `maxminddb:"s"`
+		}
+		var got struct {
+			*unexportedEmbeddedPointerTarget
+			Other
+		}
+		d := New(data)
+		require.EqualError(
+			t,
+			d.Decode(0, &got),
+			"at offset 0, path /s: cannot set embedded pointer to unexported struct type "+
+				"decoder.unexportedEmbeddedPointerTarget",
+		)
+	})
+
+	t.Run("nil pointer with name tag", func(t *testing.T) {
+		var got taggedRecord
+		var err error
+		d := New(taggedData)
+		require.NotPanics(t, func() {
+			err = d.Decode(0, &got)
+		})
+		require.EqualError(
+			t,
+			err,
+			"at offset 0, path /e: cannot set embedded pointer to unexported struct type "+
+				"decoder.unexportedEmbeddedPointerTarget",
+		)
+	})
+
+	t.Run("pointer with name tag to a custom unmarshaler", func(t *testing.T) {
+		// {"a": "x", "b": "z"}
+		data, err := hex.DecodeString("e2416141784162417a")
+		require.NoError(t, err)
+
+		// The two methods conflict, so neither is promoted to the parent.
+		got := struct {
+			*unexportedEmbeddedUnmarshalerA `maxminddb:"a"`
+			*unexportedEmbeddedUnmarshalerB `maxminddb:"b"`
+		}{&unexportedEmbeddedUnmarshalerA{}, &unexportedEmbeddedUnmarshalerB{}}
+		d := New(data)
+		require.NotPanics(t, func() {
+			err = d.Decode(0, &got)
+		})
+		require.EqualError(
+			t,
+			err,
+			"at offset 0, path /a: cannot decode into unexported embedded field of type "+
+				"decoder.unexportedEmbeddedUnmarshalerA: its type has a custom unmarshaler",
+		)
+	})
+
+	t.Run("pointer with name tag to a big.Int alias", func(t *testing.T) {
+		// {"u": uint128(5)}
+		data, err := hex.DecodeString("e14175010305")
+		require.NoError(t, err)
+
+		got := struct {
+			*unexportedBigIntAlias `maxminddb:"u"`
+		}{big.NewInt(7)}
+		d := New(data)
+		require.NotPanics(t, func() {
+			err = d.Decode(0, &got)
+		})
+		require.EqualError(
+			t,
+			err,
+			"at offset 0, path /u: cannot set unexported embedded field of type big.Int",
+		)
+		assert.Equal(t, int64(7), got.Int64())
+	})
+
+	t.Run("big.Int alias value with name tag", func(t *testing.T) {
+		// {"u": uint128(5)}
+		data, err := hex.DecodeString("e14175010305")
+		require.NoError(t, err)
+
+		var got struct {
+			unexportedBigIntAlias `maxminddb:"u"`
+		}
+		d := New(data)
+		require.NotPanics(t, func() {
+			err = d.Decode(0, &got)
+		})
+		require.EqualError(
+			t,
+			err,
+			"at offset 0, path /u: cannot set unexported embedded field of type big.Int",
+		)
+	})
+
+	t.Run("pointer with name tag set by the caller", func(t *testing.T) {
+		got := taggedRecord{unexportedEmbeddedPointerTarget: &unexportedEmbeddedPointerTarget{}}
+		d := New(taggedData)
+		require.NoError(t, d.Decode(0, &got))
+		assert.Equal(t, "x", got.S)
+	})
 }

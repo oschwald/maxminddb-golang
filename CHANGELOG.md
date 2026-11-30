@@ -45,6 +45,21 @@
   unmarshaler decodes only when the key type was a string type. The limit
   still does not include a key that a custom unmarshaler decodes into a
   pointer key type, such as `map[*Key]V`.
+- Decoding now returns an error when a record has a key for an embedded
+  pointer to an unexported struct, or for one of its fields, and that pointer
+  is nil. Reflection cannot set such a pointer. Before, the decoder dropped
+  the value and returned no error. As in `encoding/json`, the decoder now
+  fills the struct when the caller set the pointer before decoding. Before, it
+  ignored these fields. An exception is a pointer with a name tag whose type
+  has a custom unmarshaler. As for the value form, decoding returns an error
+  when the record has its key. These fields now also follow the field
+  precedence rules, so one of them can shadow a field with the same name in a
+  later embedded struct. To avoid the error, embed the struct by value, or
+  export its type so that the decoder can allocate it. Decoding also returns
+  an error for a uint128 value whose field is an unexported embedded alias of
+  `big.Int` with a name tag. Before, the value form of that field panicked.
+  A pointer that the caller set and a value embed do not avoid this error. Use
+  an exported field of type `big.Int` or `*big.Int`.
 - `Open` and `OpenBytes` now return an `InvalidDatabaseError` for a database
   whose metadata has a `binary_format_major_version` other than 2, an
   `ip_version` other than 4 or 6, or a `record_size` other than 24, 28 or 32.

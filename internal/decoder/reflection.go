@@ -706,6 +706,11 @@ func (d *ReflectionDecoder) decodeValueImpl(
 		}
 
 		if result.IsNil() {
+			// Only an embedded pointer to an unexported struct with a
+			// name tag reaches this point and cannot be set.
+			if !result.CanSet() {
+				return 0, unsettableEmbeddedPointerError(result.Type().Elem())
+			}
 			result.Set(reflect.New(result.Type().Elem()))
 			allocated.record(result.Value)
 		}
@@ -1538,6 +1543,14 @@ func (d *ReflectionDecoder) unmarshalUint128(
 	switch result.Kind() {
 	case reflect.Struct:
 		if result.Type() == bigIntType {
+			// An unexported embedded field can be an alias of big.Int.
+			// Reflection cannot set it as a whole.
+			if !result.CanSet() {
+				return 0, fmt.Errorf(
+					"cannot set unexported embedded field of type %s",
+					result.Type(),
+				)
+			}
 			result.Set(reflect.ValueOf(*value))
 			return newOffset, nil
 		}
@@ -1864,8 +1877,7 @@ func (d *ReflectionDecoder) decodeStructWithFields(
 			Value: result.Field(fieldInfo.index0),
 		}
 		if len(fieldInfo.index) != 0 {
-			var skip bool
-			fieldValue, offset, skip, err = d.resolveEmbeddedStructField(
+			fieldValue, err = d.resolveEmbeddedStructField(
 				offset,
 				result,
 				fieldValue,
@@ -1874,9 +1886,6 @@ func (d *ReflectionDecoder) decodeStructWithFields(
 			)
 			if err != nil {
 				return 0, err
-			}
-			if skip {
-				continue
 			}
 		}
 
@@ -1962,7 +1971,7 @@ func (d *ReflectionDecoder) resolveEmbeddedStructField(
 	fieldValue addressableValue,
 	fieldInfo *fieldInfo,
 	key []byte,
-) (addressableValue, uint, bool, error) {
+) (addressableValue, error) {
 	// Defer uncommon embedded-pointer initialization until the field is
 	// actually needed. For maxsize fields, validate before that allocation.
 	fieldValue = fieldValue.fieldByIndexSlow(fieldInfo.index, false)
@@ -1973,21 +1982,35 @@ func (d *ReflectionDecoder) resolveEmbeddedStructField(
 				offset:  offset,
 			}).CheckMaxSize(fieldInfo.maxSizeKinds, fieldInfo.maxSize)
 			if err != nil {
-				return addressableValue{}, 0, false, mmdberrors.PrependPath(err, string(key))
+				return addressableValue{}, mmdberrors.PrependPath(err, string(key))
 			}
 		}
 		fieldValue = result.fieldByIndex(fieldInfo.index0, fieldInfo.index, true)
 	}
 	if !fieldValue.IsValid() {
-		// Field access failed, skip this field
-		var err error
-		offset, err = d.skipStructFieldValue(offset)
-		if err != nil {
-			return addressableValue{}, 0, false, err
+		// The only pointer that fieldByIndex cannot allocate is an embedded
+		// pointer to an unexported struct. It is the first nil pointer that
+		// remains on the path.
+		pointer := result.Field(fieldInfo.index0)
+		for _, i := range fieldInfo.index {
+			if pointer.Kind() == reflect.Pointer {
+				if pointer.IsNil() {
+					break
+				}
+				pointer = pointer.Elem()
+			}
+			pointer = pointer.Field(i)
 		}
-		return addressableValue{}, offset, true, nil
+		return addressableValue{}, mmdberrors.PrependPath(
+			unsettableEmbeddedPointerError(pointer.Type().Elem()),
+			string(key),
+		)
 	}
-	return fieldValue, offset, false, nil
+	return fieldValue, nil
+}
+
+func unsettableEmbeddedPointerError(structType reflect.Type) error {
+	return fmt.Errorf("cannot set embedded pointer to unexported struct type %s", structType)
 }
 
 func (d *ReflectionDecoder) skipStructFieldValue(offset uint) (uint, error) {
@@ -3018,8 +3041,10 @@ func makeStructFieldsWithStack(
 		for i := range entry.typ.NumField() {
 			field := entry.typ.Field(i)
 
-			// Skip unexported fields (except embedded structs)
-			if !field.IsExported() && (!field.Anonymous || field.Type.Kind() != reflect.Struct) {
+			// Skip unexported fields (except embedded structs and embedded
+			// pointers to structs, which can have exported fields)
+			if !field.IsExported() &&
+				(!field.Anonymous || getEmbeddedStructType(field.Type) == nil) {
 				continue
 			}
 
@@ -3083,6 +3108,13 @@ func makeStructFieldsWithStack(
 				maxSizeCustom,
 			)
 			switch {
+			case field.Anonymous && !field.IsExported() && fieldType.Kind() == reflect.Pointer:
+				// Reflection cannot set an embedded pointer to an unexported
+				// struct. Only decodeValueImpl checks for that.
+				dispatch = dispatchPlain
+				if maxSizeCustom {
+					dispatch = dispatchUnmarshaler
+				}
 			case tagOptions.HasMaxSize && maxSizeSupported:
 				dispatch = dispatchMaxSize
 			case !maxSizeCustom && fieldType.Kind() == reflect.Slice && fieldType != sliceType:
