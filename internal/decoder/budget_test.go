@@ -1,6 +1,8 @@
 package decoder
 
 import (
+	"reflect"
+	"strconv"
 	"sync"
 	"testing"
 
@@ -205,6 +207,22 @@ func pointer4KKeyMap(entries int) ([]byte, uint) {
 	return buf, root
 }
 
+type cursorStructMapKey struct{ size int }
+
+func (key *cursorStructMapKey) UnmarshalMaxMindDBCursor(cursor Cursor) (Cursor, error) {
+	value, next, err := cursor.ReadString()
+	key.size = len(value)
+	return next, err
+}
+
+type legacyStructMapKey struct{ size int }
+
+func (key *legacyStructMapKey) UnmarshalMaxMindDB(decoder *Decoder) error {
+	value, err := decoder.ReadString()
+	key.size = len(value)
+	return err
+}
+
 func TestMapKeyPayloadBoundary(t *testing.T) {
 	const keySize = 4 << 10
 	type namedStructMapKey struct{ legacyMapKey }
@@ -220,10 +238,29 @@ func TestMapKeyPayloadBoundary(t *testing.T) {
 		requireExpansionLimit(t, decodeAt(buf, root, &over))
 	})
 
+	t.Run("unmarshaler does not see a key over the limit", func(t *testing.T) {
+		exactCount := decodePayloadBudgetBytes / keySize
+		buf, root := pointer4KKeyMap(exactCount + 1)
+		for _, out := range []any{
+			new(map[countingStructMapKey]uint16),
+			new(map[*countingStructMapKey]uint16),
+		} {
+			countingStructMapKeyCalls = 0
+			requireExpansionLimit(t, decodeAt(buf, root, out))
+			require.Equal(t, exactCount, countingStructMapKeyCalls)
+		}
+	})
+
 	for _, test := range []struct {
 		name string
 		out  func() any
 	}{
+		{
+			// decodeValue charges these keys. decodeMap must not charge
+			// them again.
+			name: "pointers to plain string map keys",
+			out:  func() any { return new(map[*string]uint16) },
+		},
 		{
 			name: "cursor custom map keys",
 			out:  func() any { return new(map[cursorMapKey]uint16) },
@@ -244,6 +281,26 @@ func TestMapKeyPayloadBoundary(t *testing.T) {
 			name: "legacy named struct map keys",
 			out:  func() any { return new(map[namedStructMapKey]uint16) },
 		},
+		{
+			name: "cursor custom struct map keys",
+			out:  func() any { return new(map[cursorStructMapKey]uint16) },
+		},
+		{
+			name: "legacy custom struct map keys",
+			out:  func() any { return new(map[legacyStructMapKey]uint16) },
+		},
+		{
+			name: "pointers to custom map keys",
+			out:  func() any { return new(map[*cursorMapKey]uint16) },
+		},
+		{
+			name: "pointers to custom struct map keys",
+			out:  func() any { return new(map[*legacyStructMapKey]uint16) },
+		},
+		{
+			name: "double pointers to custom map keys",
+			out:  func() any { return new(map[**cursorMapKey]uint16) },
+		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			exactCount := decodePayloadBudgetBytes / keySize
@@ -255,6 +312,7 @@ func TestMapKeyPayloadBoundary(t *testing.T) {
 			requireExpansionLimit(t, err)
 			var contextErr mmdberrors.ContextualError
 			require.ErrorAs(t, err, &contextErr)
+			// The error path must not hold a copy of the rejected key.
 			assert.Empty(t, contextErr.Path)
 		})
 	}
@@ -272,6 +330,79 @@ func TestFallbackMapKeyPayloadChargedOnce(t *testing.T) {
 	var invalid mmdberrors.InvalidDatabaseError
 	require.NotErrorAs(t, err, &invalid)
 	require.ErrorContains(t, err, "cannot unmarshal")
+}
+
+func TestPointerMapKeyPayloadAtDepthLimit(t *testing.T) {
+	// One key over the allowance, stored as a database pointer. Past the
+	// depth limit, the depth error applies. An unmarshaler must not see the
+	// key.
+	const depthError = "exceeded maximum data structure depth"
+	for _, test := range []struct {
+		name string
+		typ  reflect.Type
+		// wantAtLimit is the error at the depth limit.
+		wantAtLimit string
+	}{
+		{
+			name:        "custom",
+			typ:         reflect.TypeFor[map[*countingStructMapKey]uint16](),
+			wantAtLimit: "maximum decoded record size",
+		},
+		{
+			// decodeValue follows the database pointer one level past the
+			// limit, so the depth error comes first.
+			name:        "plain",
+			typ:         reflect.TypeFor[map[*string]uint16](),
+			wantAtLimit: depthError,
+		},
+	} {
+		for _, mapDepth := range []int{maximumDataStructureDepth, maximumDataStructureDepth + 1} {
+			t.Run(test.name+"/"+strconv.Itoa(mapDepth), func(t *testing.T) {
+				typ := test.typ
+				buf := stringLeaf(decodePayloadBudgetBytes + 1)
+				root := uint(len(buf))
+				for range mapDepth - 1 {
+					typ = reflect.SliceOf(typ)
+					buf = append(buf, sliceHeader(1)...)
+				}
+				buf = append(buf, mapHeader(1)...)
+				buf = append(buf, ptr(0)...)
+				buf = append(buf, 0xA0)
+
+				countingStructMapKeyCalls = 0
+				err := decodeAt(buf, root, reflect.New(typ).Interface())
+				if mapDepth > maximumDataStructureDepth {
+					require.ErrorContains(t, err, depthError)
+				} else {
+					require.ErrorContains(t, err, test.wantAtLimit)
+				}
+				require.Zero(t, countingStructMapKeyCalls)
+			})
+		}
+	}
+}
+
+// recursivePointerKey points to itself, so stripping its pointer layers never
+// ends.
+type recursivePointerKey *recursivePointerKey
+
+// TestRecursivePointerMapKeyAtDepthLimit checks that a malformed key in a map
+// at the depth limit returns the key error for a pointer key type that points
+// to itself, instead of hanging in the lookup of the target type.
+func TestRecursivePointerMapKeyAtDepthLimit(t *testing.T) {
+	typ := reflect.TypeFor[map[recursivePointerKey]uint16]()
+	// Two bytes for each slice header, then the map header and one entry.
+	buf := make([]byte, 0, 2*(maximumDataStructureDepth-1)+5)
+	for range maximumDataStructureDepth - 1 {
+		typ = reflect.SliceOf(typ)
+		buf = append(buf, sliceHeader(1)...)
+	}
+	buf = append(buf, mapHeader(1)...)
+	// A uint16 key, which a map key may not be.
+	buf = append(buf, 0xa1, 7, 0xa1, 7)
+
+	err := decodeAt(buf, 0, reflect.New(typ).Interface())
+	require.ErrorContains(t, err, "unexpected map key type")
 }
 
 func TestInterfaceMapKeyPayloadChargedOnce(t *testing.T) {

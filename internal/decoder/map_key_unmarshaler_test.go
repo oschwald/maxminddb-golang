@@ -3,6 +3,7 @@ package decoder
 import (
 	"errors"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -141,6 +142,55 @@ func TestMapKeyCustomUnmarshalRetainedCursor(t *testing.T) {
 		require.NoError(t, err)
 		require.False(t, value)
 	}
+}
+
+var countingStructMapKeyCalls int
+
+type countingStructMapKey struct{ value string }
+
+func (key *countingStructMapKey) UnmarshalMaxMindDBCursor(cursor Cursor) (Cursor, error) {
+	countingStructMapKeyCalls++
+	value, next, err := cursor.ReadString()
+	key.value = value
+	return next, err
+}
+
+func TestMapKeyCustomUnmarshalDepthLimit(t *testing.T) {
+	for _, mapDepth := range []int{
+		maximumDataStructureDepth - 1,
+		maximumDataStructureDepth,
+		maximumDataStructureDepth + 1,
+	} {
+		t.Run(strconv.Itoa(mapDepth), func(t *testing.T) {
+			typ := reflect.TypeFor[map[countingStructMapKey]bool]()
+			data := make([]byte, 0, mapDepth*2+5)
+			for range mapDepth - 1 {
+				typ = reflect.SliceOf(typ)
+				data = append(data, 0x01, 0x04)
+			}
+			data = append(data, 0xe1, 0x41, 'v', 0x00, 0x07)
+
+			countingStructMapKeyCalls = 0
+			decoder := New(data)
+			err := decoder.Decode(0, reflect.New(typ).Interface())
+			if mapDepth > maximumDataStructureDepth {
+				require.ErrorContains(t, err, "exceeded maximum data structure depth")
+				require.Zero(t, countingStructMapKeyCalls)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, 1, countingStructMapKeyCalls)
+		})
+	}
+}
+
+type recursivePointerMapKey *recursivePointerMapKey
+
+func TestEmptyMapWithRecursivePointerKey(t *testing.T) {
+	var got map[recursivePointerMapKey]bool
+	decoder := New([]byte{0xe0})
+	require.NoError(t, decoder.Decode(0, &got))
+	require.Empty(t, got)
 }
 
 func decodeMapWithTrailingValue[K ~string](t *testing.T, data []byte) map[K]bool {

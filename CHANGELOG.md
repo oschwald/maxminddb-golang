@@ -43,8 +43,9 @@
   unmarshaler decodes into a key type that is not a string type, such as
   `type Key struct{ Label }`. Before, the limit included a key that a custom
   unmarshaler decodes only when the key type was a string type. The limit
-  still does not include a key that a custom unmarshaler decodes into a
-  pointer key type, such as `map[*Key]V`.
+  now also includes a map key that a custom unmarshaler decodes into a
+  pointer key type, such as `map[*Key]V`. A map with more than 2 MiB of such
+  keys returns the "exceeded maximum decoded record size" error.
 - Decoding now returns an error when a record has a key for an embedded
   pointer to an unexported struct, or for one of its fields, and that pointer
   is nil. Reflection cannot set such a pointer. Before, the decoder dropped
