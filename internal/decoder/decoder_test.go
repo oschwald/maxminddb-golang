@@ -227,6 +227,64 @@ func TestReadMapEarlyBreakBeforeValueAdvancesPastMap(t *testing.T) {
 	require.Equal(t, "done", value)
 }
 
+func TestReadMapThroughPointerRestoresPosition(t *testing.T) {
+	data := []byte{
+		0xe2, 0x41, 'a', 0xa1, 0x01, 0x41, 'b', 0xa1, 0x02, // offset 0: {"a": 1, "b": 2}
+		0xa1, 0x63, // offset 9: uint16 99
+		0x20, 0x00, // offset 11: pointer to offset 0
+		0xa1, 0x07, // offset 13: uint16 7
+	}
+
+	tests := map[string]func(*testing.T, *Decoder){
+		"full iteration": func(t *testing.T, decoder *Decoder) {
+			mapIter, size, err := decoder.ReadMap()
+			require.NoError(t, err)
+			require.Equal(t, uint(2), size)
+			var keys []string
+			for key, iterErr := range mapIter {
+				require.NoError(t, iterErr)
+				keys = append(keys, string(key))
+				value, err := decoder.ReadUint16()
+				require.NoError(t, err)
+				require.Equal(t, uint16(len(keys)), value)
+			}
+			require.Equal(t, []string{"a", "b"}, keys)
+		},
+		"break after value": func(t *testing.T, decoder *Decoder) {
+			mapIter, _, err := decoder.ReadMap()
+			require.NoError(t, err)
+			for _, iterErr := range mapIter {
+				require.NoError(t, iterErr)
+				_, err := decoder.ReadUint16()
+				require.NoError(t, err)
+				break
+			}
+		},
+		"break before value": func(t *testing.T, decoder *Decoder) {
+			mapIter, _, err := decoder.ReadMap()
+			require.NoError(t, err)
+			for _, iterErr := range mapIter {
+				require.NoError(t, iterErr)
+				break
+			}
+		},
+		"skip": func(t *testing.T, decoder *Decoder) {
+			require.NoError(t, decoder.SkipValue())
+		},
+	}
+
+	for name, read := range tests {
+		t.Run(name, func(t *testing.T) {
+			decoder := NewDecoder(NewDataDecoder(data), 11)
+			read(t, decoder)
+
+			value, err := decoder.ReadUint16()
+			require.NoError(t, err)
+			require.Equal(t, uint16(7), value)
+		})
+	}
+}
+
 func TestDecodeSlice(t *testing.T) {
 	tests := map[string][]any{
 		"0004":                 {}, // [cite: 55]
@@ -308,6 +366,321 @@ func TestReadSliceEarlyBreakBeforeValueAdvancesPastSlice(t *testing.T) {
 	value, err := decoder.ReadString()
 	require.NoError(t, err)
 	require.Equal(t, "done", value)
+}
+
+func TestReadSliceThroughPointerRestoresPosition(t *testing.T) {
+	data := []byte{
+		0x02, 0x04, 0xa1, 0x01, 0xa1, 0x02, // offset 0: [1, 2]
+		0xa1, 0x63, // offset 6: uint16 99
+		0x20, 0x00, // offset 8: pointer to offset 0
+		0xa1, 0x07, // offset 10: uint16 7
+	}
+
+	tests := map[string]func(*testing.T, *Decoder){
+		"full iteration": func(t *testing.T, decoder *Decoder) {
+			sliceIter, size, err := decoder.ReadSlice()
+			require.NoError(t, err)
+			require.Equal(t, uint(2), size)
+			var values []uint16
+			for iterErr := range sliceIter {
+				require.NoError(t, iterErr)
+				value, err := decoder.ReadUint16()
+				require.NoError(t, err)
+				values = append(values, value)
+			}
+			require.Equal(t, []uint16{1, 2}, values)
+		},
+		"break after value": func(t *testing.T, decoder *Decoder) {
+			sliceIter, _, err := decoder.ReadSlice()
+			require.NoError(t, err)
+			for iterErr := range sliceIter {
+				require.NoError(t, iterErr)
+				_, err := decoder.ReadUint16()
+				require.NoError(t, err)
+				break
+			}
+		},
+		"break before value": func(t *testing.T, decoder *Decoder) {
+			sliceIter, _, err := decoder.ReadSlice()
+			require.NoError(t, err)
+			for iterErr := range sliceIter {
+				require.NoError(t, iterErr)
+				break
+			}
+		},
+		"skip": func(t *testing.T, decoder *Decoder) {
+			require.NoError(t, decoder.SkipValue())
+		},
+	}
+
+	for name, read := range tests {
+		t.Run(name, func(t *testing.T) {
+			decoder := NewDecoder(NewDataDecoder(data), 8)
+			read(t, decoder)
+
+			value, err := decoder.ReadUint16()
+			require.NoError(t, err)
+			require.Equal(t, uint16(7), value)
+		})
+	}
+}
+
+func TestReadNestedContainersThroughPointerRestoresPosition(t *testing.T) {
+	data := []byte{
+		0xe1, 0x41, 'x', 0xa1, 0x05, // offset 0: {"x": 5}
+		0xe2,                              // offset 5: map size 2
+		0x41, 'a', 0x01, 0x04, 0xa1, 0x01, // "a": [1]
+		0x41, 'b', 0x20, 0x00, // "b": pointer to offset 0
+		0xa1, 0x63, // offset 16: uint16 99
+		0x20, 0x05, // offset 18: pointer to offset 5
+		0xe1, 0x41, 'c', 0xa1, 0x03, // offset 20: {"c": 3}
+		0xa1, 0x07, // offset 25: uint16 7
+	}
+
+	readInlineSlice := func(t *testing.T, decoder *Decoder) {
+		sliceIter, _, err := decoder.ReadSlice()
+		require.NoError(t, err)
+		for iterErr := range sliceIter {
+			require.NoError(t, iterErr)
+			value, err := decoder.ReadUint16()
+			require.NoError(t, err)
+			require.Equal(t, uint16(1), value)
+		}
+	}
+	readMap := func(t *testing.T, decoder *Decoder, expectedKey string, expectedValue uint16) {
+		mapIter, _, err := decoder.ReadMap()
+		require.NoError(t, err)
+		for key, iterErr := range mapIter {
+			require.NoError(t, iterErr)
+			require.Equal(t, expectedKey, string(key))
+			value, err := decoder.ReadUint16()
+			require.NoError(t, err)
+			require.Equal(t, expectedValue, value)
+		}
+	}
+
+	// stopAfter is the key of the entry where the outer loop breaks. No key
+	// is "none", so that case runs the full iteration.
+	for _, stopAfter := range []string{"a", "b", "none"} {
+		t.Run("stop after "+stopAfter, func(t *testing.T) {
+			decoder := NewDecoder(NewDataDecoder(data), 18)
+			mapIter, _, err := decoder.ReadMap()
+			require.NoError(t, err)
+			for key, iterErr := range mapIter {
+				require.NoError(t, iterErr)
+				if string(key) == "a" {
+					readInlineSlice(t, decoder)
+				} else {
+					readMap(t, decoder, "x", 5)
+				}
+				if string(key) == stopAfter {
+					break
+				}
+			}
+
+			// The inline map after the pointer must not see a pointer end
+			// from the outer map.
+			readMap(t, decoder, "c", 3)
+
+			value, err := decoder.ReadUint16()
+			require.NoError(t, err)
+			require.Equal(t, uint16(7), value)
+		})
+	}
+}
+
+func TestReadEmptyContainerThroughPointerRestoresPosition(t *testing.T) {
+	tests := map[string]struct {
+		read func(*testing.T, *Decoder)
+		data []byte
+	}{
+		"map": {
+			data: []byte{
+				0xe0,       // offset 0: {}
+				0xa1, 0x63, // offset 1: uint16 99
+				0x20, 0x00, // offset 3: pointer to offset 0
+				0xa1, 0x07, // offset 5: uint16 7
+			},
+			read: func(t *testing.T, decoder *Decoder) {
+				mapIter, size, err := decoder.ReadMap()
+				require.NoError(t, err)
+				require.Zero(t, size)
+				for _, iterErr := range mapIter {
+					require.NoError(t, iterErr)
+					require.Fail(t, "the map is empty")
+				}
+			},
+		},
+		"slice": {
+			data: []byte{
+				0x00, 0x04, 0x00, // offset 0: [], then one unused byte
+				0x20, 0x00, // offset 3: pointer to offset 0
+				0xa1, 0x07, // offset 5: uint16 7
+			},
+			read: func(t *testing.T, decoder *Decoder) {
+				sliceIter, size, err := decoder.ReadSlice()
+				require.NoError(t, err)
+				require.Zero(t, size)
+				for iterErr := range sliceIter {
+					require.NoError(t, iterErr)
+					require.Fail(t, "the slice is empty")
+				}
+			},
+		},
+	}
+
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			decoder := NewDecoder(NewDataDecoder(tt.data), 3)
+			tt.read(t, decoder)
+
+			value, err := decoder.ReadUint16()
+			require.NoError(t, err)
+			require.Equal(t, uint16(7), value)
+		})
+	}
+}
+
+func TestReadMapAndReadSliceIteratorReuse(t *testing.T) {
+	containers := []struct {
+		open  func(*testing.T, *Decoder) func(*testing.T, bool)
+		name  string
+		data  []byte
+		start uint
+	}{
+		{
+			name: "inline map",
+			open: openMapRange,
+			// {"a": 1}, uint16 7, uint16 8
+			data: []byte{0xe1, 0x41, 'a', 0xa1, 0x01, 0xa1, 0x07, 0xa1, 0x08},
+		},
+		{
+			name: "inline slice",
+			open: openSliceRange,
+			// [1], uint16 7, uint16 8
+			data: []byte{0x01, 0x04, 0xa1, 0x01, 0xa1, 0x07, 0xa1, 0x08},
+		},
+		{
+			name: "pointer map",
+			open: openMapRange,
+			data: []byte{
+				0xe1, 0x41, 'a', 0xa1, 0x01, // offset 0: {"a": 1}
+				0xa1, 0x63, // offset 5: uint16 99
+				0x20, 0x00, // offset 7: pointer to offset 0
+				0xa1, 0x07, // offset 9: uint16 7
+				0xa1, 0x08, // offset 11: uint16 8
+			},
+			start: 7,
+		},
+		{
+			name: "pointer slice",
+			open: openSliceRange,
+			data: []byte{
+				0x01, 0x04, 0xa1, 0x01, // offset 0: [1]
+				0xa1, 0x63, // offset 4: uint16 99
+				0x20, 0x00, // offset 6: pointer to offset 0
+				0xa1, 0x07, // offset 8: uint16 7
+				0xa1, 0x08, // offset 10: uint16 8
+			},
+			start: 6,
+		},
+	}
+
+	requireNext := func(t *testing.T, decoder *Decoder, expected uint16) {
+		t.Helper()
+		value, err := decoder.ReadUint16()
+		require.NoError(t, err)
+		require.Equal(t, expected, value)
+	}
+
+	// Each sequence ranges the same iterator more than once, or after
+	// another call moved the Decoder. After each range, the Decoder must be
+	// directly after the container, where the uint16 7 is.
+	sequences := map[string]func(*testing.T, *Decoder, func(*testing.T, bool)){
+		"range, read, range": func(t *testing.T, decoder *Decoder, rangeAll func(*testing.T, bool)) {
+			rangeAll(t, true)
+			requireNext(t, decoder, 7)
+			rangeAll(t, true)
+			requireNext(t, decoder, 7)
+		},
+		"range, read, range with values unread": func(
+			t *testing.T, decoder *Decoder, rangeAll func(*testing.T, bool),
+		) {
+			rangeAll(t, false)
+			requireNext(t, decoder, 7)
+			rangeAll(t, false)
+			requireNext(t, decoder, 7)
+		},
+		"range, range": func(t *testing.T, decoder *Decoder, rangeAll func(*testing.T, bool)) {
+			rangeAll(t, true)
+			rangeAll(t, true)
+			requireNext(t, decoder, 7)
+		},
+		"skip, read, range": func(t *testing.T, decoder *Decoder, rangeAll func(*testing.T, bool)) {
+			require.NoError(t, decoder.SkipValue())
+			requireNext(t, decoder, 7)
+			rangeAll(t, true)
+			requireNext(t, decoder, 7)
+		},
+		"range, read, skip, read, range": func(
+			t *testing.T, decoder *Decoder, rangeAll func(*testing.T, bool),
+		) {
+			rangeAll(t, true)
+			requireNext(t, decoder, 7)
+			require.NoError(t, decoder.SkipValue())
+			requireNext(t, decoder, 8)
+			rangeAll(t, true)
+			requireNext(t, decoder, 7)
+		},
+	}
+
+	for _, container := range containers {
+		for name, sequence := range sequences {
+			t.Run(container.name+"/"+name, func(t *testing.T) {
+				decoder := NewDecoder(NewDataDecoder(container.data), container.start)
+				sequence(t, decoder, container.open(t, decoder))
+			})
+		}
+	}
+}
+
+// openMapRange calls ReadMap once. The returned function ranges the iterator
+// from that call. It reads each value if readValues is true.
+func openMapRange(t *testing.T, decoder *Decoder) func(*testing.T, bool) {
+	t.Helper()
+	mapIter, _, err := decoder.ReadMap()
+	require.NoError(t, err)
+	return func(t *testing.T, readValues bool) {
+		t.Helper()
+		for key, iterErr := range mapIter {
+			require.NoError(t, iterErr)
+			require.Equal(t, "a", string(key))
+			if readValues {
+				value, err := decoder.ReadUint16()
+				require.NoError(t, err)
+				require.Equal(t, uint16(1), value)
+			}
+		}
+	}
+}
+
+// openSliceRange calls ReadSlice once. The returned function ranges the
+// iterator from that call. It reads each value if readValues is true.
+func openSliceRange(t *testing.T, decoder *Decoder) func(*testing.T, bool) {
+	t.Helper()
+	sliceIter, _, err := decoder.ReadSlice()
+	require.NoError(t, err)
+	return func(t *testing.T, readValues bool) {
+		t.Helper()
+		for iterErr := range sliceIter {
+			require.NoError(t, iterErr)
+			if readValues {
+				value, err := decoder.ReadUint16()
+				require.NoError(t, err)
+				require.Equal(t, uint16(1), value)
+			}
+		}
+	}
 }
 
 func TestDecodeString(t *testing.T) {

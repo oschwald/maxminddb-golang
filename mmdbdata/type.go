@@ -44,6 +44,12 @@ type KindSet = decoder.KindSet
 //
 // ReadBytes and keys yielded by ReadMap are read-only slices that alias the
 // decoder input; copy their contents before retaining or modifying them.
+//
+// After a range of an iterator from ReadMap or ReadSlice, the decoder is
+// directly after the map or slice, or after the pointer that led to it. Each
+// range of the same iterator starts at the first entry and ends at this
+// position, unless the iterator yields an error. After such an error, the
+// position of the decoder is not defined.
 type Decoder = decoder.Decoder
 
 // Cursor identifies a value in MMDB data. Its zero value is invalid.

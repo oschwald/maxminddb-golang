@@ -125,6 +125,15 @@
   `Networks` reports the error as a call to `NetworksWithin`. Before, these
   methods gave errors that looked like database corruption, such as "bounds
   check failed during tree traversal".
+- Fixed the position of `mmdbdata.Decoder` after `ReadMap` or `ReadSlice`
+  reads a map or slice through a pointer. When the iteration ended or the
+  caller stopped it, the decoder was at the end of the pointed-to data, so the
+  next read on the same `Decoder` started at the wrong offset. That read
+  returned wrong data with no error, or it failed. The decoder is now after
+  the pointer, as with `SkipValue`. Each range of the same iterator starts at
+  the first entry and leaves the decoder at this position, unless the range
+  stops at an error from malformed data. After such an error, the position of
+  the decoder is not defined.
 
 ## 2.9.1 - 2026-11-15
 
