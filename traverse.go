@@ -90,6 +90,12 @@ func (r *Reader) Networks(options ...NetworksOption) iter.Seq[Result] {
 // [IncludeNetworksWithoutData].
 func (r *Reader) NetworksWithin(prefix netip.Prefix, options ...NetworksOption) iter.Seq[Result] {
 	return func(yield func(Result) bool) {
+		if r.buffer == nil {
+			yield(Result{
+				err: errors.New("cannot call NetworksWithin on a closed database"),
+			})
+			return
+		}
 		if !prefix.IsValid() {
 			yield(Result{
 				err: errors.New("invalid prefix"),
