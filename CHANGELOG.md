@@ -59,6 +59,9 @@
   value took seconds to verify. `Verify` still charges the value to the
   decode limits of each record that points to it. `Verify` is also faster on
   valid databases.
+- `maxminddb-gen` now adds a `cgo` build constraint to its output when an
+  input file imports `"C"`. Before, a build with `CGO_ENABLED=0` dropped the
+  input file but kept the generated file, and failed on the undefined types.
 
 ## 2.9.1 - 2026-11-15
 

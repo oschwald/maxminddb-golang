@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"runtime/debug"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -285,7 +286,18 @@ func loadInputFile(
 		return nil, nil, fmt.Errorf("reading build constraint from %s: %w", path, err)
 	}
 	_, _, suffixConstraint := splitBuildSuffix(filepath.Base(path))
-	return file, []string{explicitConstraint, suffixConstraint}, nil
+	// The go command builds a file that imports "C" only when cgo is enabled.
+	cgoConstraint := ""
+	for _, spec := range file.Imports {
+		importPath, err := strconv.Unquote(spec.Path.Value)
+		if err != nil {
+			return nil, nil, fmt.Errorf("reading import path from %s: %w", path, err)
+		}
+		if importPath == "C" {
+			cgoConstraint = "cgo"
+		}
+	}
+	return file, []string{explicitConstraint, suffixConstraint, cgoConstraint}, nil
 }
 
 func sourceBuildConstraint(file *ast.File) (string, error) {
