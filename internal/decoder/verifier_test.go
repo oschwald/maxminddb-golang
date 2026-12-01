@@ -935,6 +935,80 @@ func TestVerifyMetadataChecksPointerTargets(t *testing.T) {
 	}
 }
 
+func TestVerifyMetadataKeys(t *testing.T) {
+	encodeString := func(s string) []byte {
+		return append([]byte{0x40 | byte(len(s))}, s...)
+	}
+	// The test has its own list from the MaxMind DB specification, so that a
+	// key removed from requiredMetadataKinds fails its case.
+	requiredKinds := []struct {
+		key  string
+		kind Kind
+	}{
+		{"binary_format_major_version", KindUint16},
+		{"binary_format_minor_version", KindUint16},
+		{"build_epoch", KindUint64},
+		{"database_type", KindString},
+		{"ip_version", KindUint16},
+		{"node_count", KindUint32},
+		{"record_size", KindUint16},
+	}
+	values := map[Kind][]byte{
+		KindUint16: {0xa1, 1},
+		KindUint32: {0xc1, 1},
+		KindUint64: {0x01, 0x02, 1},
+		KindString: encodeString("x"),
+	}
+	// encodeMap returns the metadata map without the key skip. It stores
+	// replacement, if not nil, as the value of the key replace.
+	encodeMap := func(skip, replace string, replacement []byte) []byte {
+		metadata := []byte{0xe0}
+		for _, required := range requiredKinds {
+			if required.key == skip {
+				continue
+			}
+			metadata[0]++
+			metadata = append(metadata, encodeString(required.key)...)
+			if required.key == replace {
+				metadata = append(metadata, replacement...)
+			} else {
+				metadata = append(metadata, values[required.kind]...)
+			}
+		}
+		return metadata
+	}
+
+	valid := encodeMap("", "", nil)
+	require.NoError(t, VerifyMetadataKeys(valid))
+	// A pointer to the map, then the map.
+	require.NoError(t, VerifyMetadataKeys(append([]byte{0x20, 2}, valid...)))
+	require.EqualError(
+		t,
+		VerifyMetadataKeys(encodeString("x")),
+		"metadata - Expected: Map Actual: String",
+	)
+
+	for _, required := range requiredKinds {
+		t.Run(required.key, func(t *testing.T) {
+			require.EqualError(
+				t,
+				VerifyMetadataKeys(encodeMap(required.key, "", nil)),
+				"metadata does not have the required key "+required.key,
+			)
+			// 0x00 0x07 is the boolean false.
+			require.EqualError(
+				t,
+				VerifyMetadataKeys(encodeMap("", required.key, []byte{0x00, 0x07})),
+				fmt.Sprintf(
+					"metadata key %s - Expected: %v Actual: Bool",
+					required.key,
+					required.kind,
+				),
+			)
+		})
+	}
+}
+
 func TestVerifyMetadataSharesOneBudget(t *testing.T) {
 	// {"a": "x"}, then a string of almost 1 MiB at 5, then pointers to it.
 	// The map, the string, and one pointer fit in the 2 MiB payload budget of
