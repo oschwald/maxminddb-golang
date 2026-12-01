@@ -44,6 +44,13 @@
   type, as through a type alias, also uses default struct decoding. When the
   value passed to `Decode` has the method itself, `Decode` calls it directly,
   as before. Named struct types are unchanged.
+- The decoder now follows at most 100 pointers to reach the destination of
+  one value, and returns an error after that. Before, a destination whose
+  pointers form a cycle made decoding run without end, and some such
+  destinations used memory without limit. Examples are `type P *P`, a struct
+  field, map value or slice element of that type, and an `any` that holds a
+  pointer to itself. A finite chain of more than 100 pointers gets the same
+  error.
 - The 2 MiB limit on decoded record data now includes a map key that a custom
   unmarshaler decodes into a key type that is not a string type, such as
   `type Key struct{ Label }`. Before, the limit included a key that a custom

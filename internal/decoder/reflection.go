@@ -38,6 +38,12 @@ var (
 	stringType            = reflect.TypeFor[string]()
 )
 
+// maxPointerIndirection is the number of pointers that the decoder follows
+// or allocates to reach one destination value. The limit ends the decode of a
+// destination whose pointers form a cycle, such as "type P *P". A finite
+// chain of more pointers gets the same error.
+const maxPointerIndirection = 100
+
 // ReflectionDecoder is a decoder for the MMDB data section.
 type ReflectionDecoder struct { //nolint:govet // Keep the embedded decoder before regular fields.
 	DataDecoder
@@ -686,6 +692,7 @@ func (d *ReflectionDecoder) decodeValueImpl(
 	}
 
 	var allocated allocatedPointers
+	indirections := 0
 
 	// Apply the original indirect logic to handle pointers and interfaces properly
 	for {
@@ -702,6 +709,18 @@ func (d *ReflectionDecoder) decodeValueImpl(
 		if result.Kind() != reflect.Pointer {
 			break
 		}
+
+		// A destination that refers to itself, such as "type P *P" or an
+		// interface that holds a pointer to itself, never reaches a value.
+		if indirections == maxPointerIndirection {
+			allocated.rollback()
+			return 0, fmt.Errorf(
+				"cannot decode into %s: more than %d levels of pointer indirection",
+				result.Type(),
+				maxPointerIndirection,
+			)
+		}
+		indirections++
 
 		if result.IsNil() {
 			// Only an embedded pointer to an unexported struct with a
@@ -3113,7 +3132,10 @@ func makeStructFieldsWithStack(
 			}
 
 			// Validate maxsize before embedded fields can be flattened away.
-			if tagOptions.HasMaxSize && validationErr == nil {
+			// A field with more than maxPointerIndirection pointer layers is
+			// not a tag error. Decoding into the field returns the error.
+			if tagOptions.HasMaxSize && validationErr == nil &&
+				unwrapPtrType(field.Type).Kind() != reflect.Pointer {
 				if _, supported := maxSizeKindsForType(field.Type); !supported {
 					validationErr = fmt.Errorf(
 						"invalid maxminddb struct tag on field %q: maxsize is only supported for maps, slices, strings, and bytes",
@@ -3341,7 +3363,8 @@ func isFastDecodeType(t reflect.Type) bool {
 		reflect.Float64:
 		return true
 	case reflect.Pointer:
-		return isFastDecodeType(t.Elem())
+		t = unwrapPtrType(t)
+		return t.Kind() != reflect.Pointer && isFastDecodeType(t)
 	default:
 		return false
 	}
@@ -3357,8 +3380,15 @@ func typeMayImplementUnmarshaler(t reflect.Type) bool {
 // underlying element type. Used to find the addressable receiver type that
 // mayImplementUnmarshaler should check for either custom interface, since
 // decoding allocates and dereferences as many *T layers as the field declares.
+//
+// It strips at most maxPointerIndirection layers, so the result is still a
+// pointer type for a type that refers to itself, such as "type P *P".
+// Decoding into that result returns an error.
 func unwrapPtrType(t reflect.Type) reflect.Type {
-	for t.Kind() == reflect.Pointer {
+	for range maxPointerIndirection {
+		if t.Kind() != reflect.Pointer {
+			break
+		}
 		t = t.Elem()
 	}
 	return t
