@@ -174,6 +174,12 @@
   the first entry and leaves the decoder at this position, unless the range
   stops at an error from malformed data. After such an error, the position of
   the decoder is not defined.
+- `mmdbdata.NormalizeUnmarshalError` messages now name the kind of the
+  database value, for example "cannot unmarshal String into type uint16".
+  Before, the message also named an internal type: "cannot unmarshal String
+  (decoder.Kind) into type uint16". The `Value` field of the
+  `UnmarshalTypeError` changes in the same way. This also changes the errors
+  of `maxminddb-gen` decoders.
 
 ## 2.9.1 - 2026-11-15
 
