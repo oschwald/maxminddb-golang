@@ -122,6 +122,16 @@
   depth. `Reader.Verify` still rejects these values. The check before the
   allocation of a map or slice with 1,024 or more entries also still rejects
   them.
+- A failed decode into a `uintptr` no longer changes the destination. Before,
+  the decoder stored the offset and then returned the error.
+- A failed decode of a field in an embedded pointer struct no longer leaves
+  the embedded pointer that the decoder allocated for that field. The decoder
+  resets the pointer to nil. An exception is the error for a nil embedded
+  pointer to an unexported struct. As in `encoding/json/v2`, the exported
+  pointers above it stay set.
+- Reflection decoding now rejects a database pointer at depth 512 for a
+  `string` field with a `maxsize` tag, as it does for a `string` field
+  without the tag.
 - Fixed a panic when `Close` is called on a zero-value `Reader`.
 - `Networks`, `NetworksWithin` and `Verify` now report a "cannot call ... on a
   closed database" error for a closed or zero-value `Reader`, as `Lookup`

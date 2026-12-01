@@ -1,6 +1,7 @@
 package decoder
 
 import (
+	"fmt"
 	"reflect"
 	"testing"
 
@@ -225,6 +226,70 @@ func TestReflectionMaxSizeRejectsBeforeInitializingEmbeddedPointer(t *testing.T)
 	err := decoder.Decode(0, &got)
 	require.ErrorContains(t, err, "exceeds maxsize")
 	require.Nil(t, got.Embedded)
+}
+
+func TestReflectionMaxSizeStringDepthLimit(t *testing.T) {
+	values := []struct {
+		name    string
+		encoded []byte
+		extra   int // depth levels that the field value adds
+	}{
+		{name: "inline", encoded: []byte{0x42, 'h', 'i'}},
+		// A pointer to the string at offset 0. The pointer adds one level.
+		{name: "pointer", encoded: []byte{0x20, 0x00}, extra: 1},
+	}
+	for _, tag := range []string{`maxminddb:"v"`, `maxminddb:"v,maxsize:2"`} {
+		for _, value := range values {
+			for _, fieldDepth := range []int{511, 512, 513} {
+				t.Run(fmt.Sprintf("%s/%s/%d", tag, value.name, fieldDepth), func(t *testing.T) {
+					typ := reflect.StructOf([]reflect.StructField{
+						{Name: "V", Type: reflect.TypeFor[string](), Tag: reflect.StructTag(tag)},
+					})
+					// The string "hi" is at offset 0. The root at offset 3 wraps the
+					// struct in (fieldDepth - 1) slices, so field V decodes at
+					// fieldDepth.
+					data := make([]byte, 0, fieldDepth*2+8)
+					data = append(data, 0x42, 'h', 'i')
+					for range fieldDepth - 1 {
+						typ = reflect.SliceOf(typ)
+						data = append(data, 0x01, 0x04)
+					}
+					data = append(data, 0xe1, 0x41, 'v')
+					data = append(data, value.encoded...)
+
+					result := reflect.New(typ)
+					d := New(data)
+					err := d.Decode(3, result.Interface())
+					if fieldDepth+value.extra > maximumDataStructureDepth {
+						require.ErrorContains(t, err, "exceeded maximum data structure depth")
+						return
+					}
+					require.NoError(t, err)
+					got := result.Elem()
+					for range fieldDepth - 1 {
+						got = got.Index(0)
+					}
+					require.Equal(t, "hi", got.Field(0).String())
+				})
+			}
+		}
+	}
+}
+
+func TestReflectionMaxSizeRejectsLongStringAtDepthLimit(t *testing.T) {
+	typ := reflect.StructOf([]reflect.StructField{
+		{Name: "V", Type: reflect.TypeFor[string](), Tag: `maxminddb:"v,maxsize:2"`},
+	})
+	data := make([]byte, 0, maximumDataStructureDepth*2+8)
+	for range maximumDataStructureDepth - 1 {
+		typ = reflect.SliceOf(typ)
+		data = append(data, 0x01, 0x04)
+	}
+	data = append(data, 0xe1, 0x41, 'v', 0x43, 'a', 'b', 'c')
+
+	d := New(data)
+	err := d.Decode(0, reflect.New(typ).Interface())
+	require.ErrorContains(t, err, "exceeds maxsize")
 }
 
 func TestReflectionMaxSizeSupportsExplicitEmptyFieldName(t *testing.T) {

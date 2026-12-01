@@ -63,3 +63,22 @@ func TestDecodeUintptrOffsets(t *testing.T) {
 		})
 	}
 }
+
+func TestDecodeUintptrOffsetUnchangedOnError(t *testing.T) {
+	type record struct {
+		Offset uintptr `maxminddb:"a"`
+	}
+
+	// A string header that claims 5 bytes, with 1 byte present.
+	truncated := []byte{0x45, 'x'}
+
+	plain := uintptr(99)
+	d := New(truncated)
+	require.Error(t, d.Decode(0, &plain))
+	require.Equal(t, uintptr(99), plain)
+
+	got := record{Offset: 99}
+	d = New(append([]byte{0xe1, 0x41, 'a'}, truncated...))
+	require.Error(t, d.Decode(0, &got))
+	require.Equal(t, uintptr(99), got.Offset)
+}

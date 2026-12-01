@@ -139,6 +139,46 @@ func BenchmarkStructDecoding(b *testing.B) {
 	}
 }
 
+// BenchmarkNilEmbeddedPointerDecoding decodes a promoted field through
+// embedded pointers that start as nil, so each decode allocates them.
+func BenchmarkNilEmbeddedPointerDecoding(b *testing.B) {
+	type Level3 struct {
+		V uint32 `maxminddb:"v"`
+	}
+	type Level2 struct {
+		*Level3
+	}
+	type Level1 struct {
+		*Level2
+	}
+	type oneLevel struct {
+		*Level3
+	}
+	type threeLevels struct {
+		*Level1
+	}
+
+	// {v: 7}
+	decoder := New([]byte{0xe1, 0x41, 'v', 0xc1, 7})
+
+	b.Run("levels=1", func(b *testing.B) {
+		for b.Loop() {
+			var result oneLevel
+			if err := decoder.Decode(0, &result); err != nil {
+				b.Fatalf("Decode failed: %v", err)
+			}
+		}
+	})
+	b.Run("levels=3", func(b *testing.B) {
+		for b.Loop() {
+			var result threeLevels
+			if err := decoder.Decode(0, &result); err != nil {
+				b.Fatalf("Decode failed: %v", err)
+			}
+		}
+	})
+}
+
 // BenchmarkSimpleDecoding tests basic decoding performance.
 func BenchmarkSimpleDecoding(b *testing.B) {
 	// Simple test data - same as struct decoding
