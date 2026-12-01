@@ -14,7 +14,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"unicode/utf8"
 
 	"golang.org/x/tools/go/packages"
 
@@ -27,7 +26,6 @@ const (
 	errorsPath      = "errors"
 	fmtPath         = "fmt"
 	mathPath        = "math"
-	maxminddbTagKey = "maxminddb"
 	mmdbdataPath    = "github.com/oschwald/maxminddb-golang/v2/mmdbdata"
 )
 
@@ -1170,83 +1168,18 @@ func supportedBasic(basic *types.Basic) error {
 }
 
 func maxminddbTag(raw string) (maxminddbtag.Options, bool, error) {
-	for raw != "" {
-		i := 0
-		for i < len(raw) && raw[i] == ' ' {
-			i++
-		}
-		raw = raw[i:]
-		if raw == "" {
-			break
-		}
-
-		i = 0
-		for i < len(raw) && raw[i] > ' ' && raw[i] != ':' && raw[i] != '"' && raw[i] != 0x7f {
-			i++
-		}
-		if i == 0 || i+1 >= len(raw) || raw[i] != ':' || raw[i+1] != '"' {
-			if raw[:i] == maxminddbTagKey {
-				return maxminddbtag.Options{}, false, errors.New(
-					"malformed maxminddb struct tag",
-				)
-			}
-			next := strings.IndexByte(raw, ' ')
-			if next < 0 {
-				break
-			}
-			raw = raw[next+1:]
-			continue
-		}
-		name := raw[:i]
-		raw = raw[i+1:]
-
-		i = 1
-		for i < len(raw) && raw[i] != '"' {
-			if raw[i] == '\\' {
-				i++
-			}
-			i++
-		}
-		if i >= len(raw) {
-			if name == maxminddbTagKey {
-				return maxminddbtag.Options{}, false, errors.New(
-					"unterminated maxminddb struct tag",
-				)
-			}
-			break
-		}
-		quotedValue := raw[:i+1]
-		raw = raw[i+1:]
-		if name != maxminddbTagKey {
-			continue
-		}
-		if !utf8.ValidString(quotedValue) {
-			return maxminddbtag.Options{}, false, errors.New(
-				"invalid UTF-8 maxminddb struct tag",
-			)
-		}
-		value, err := strconv.Unquote(quotedValue)
-		if err != nil {
-			return maxminddbtag.Options{}, false, fmt.Errorf(
-				"invalid maxminddb struct tag: %w",
-				err,
-			)
-		}
-		if !utf8.ValidString(value) {
-			return maxminddbtag.Options{}, false, errors.New(
-				"invalid UTF-8 maxminddb struct tag",
-			)
-		}
-		options, err := maxminddbtag.Parse(value)
-		if err != nil {
-			return maxminddbtag.Options{}, false, fmt.Errorf(
-				"invalid maxminddb struct tag: %w",
-				err,
-			)
-		}
-		return options, true, nil
+	var options maxminddbtag.Options
+	value, tagged, err := maxminddbtag.Lookup(raw)
+	if err == nil && tagged {
+		options, err = maxminddbtag.Parse(value)
 	}
-	return maxminddbtag.Options{}, false, nil
+	if err != nil {
+		return maxminddbtag.Options{}, false, fmt.Errorf(
+			"invalid maxminddb struct tag: %w",
+			err,
+		)
+	}
+	return options, tagged, nil
 }
 
 func maxSizeKindForPlan(plan *decodePlan) (decodeKind, bool) {

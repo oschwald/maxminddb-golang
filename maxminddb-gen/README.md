@@ -103,7 +103,9 @@ Non-embedded fields tagged `maxminddb:"-"` are ignored. Fields without a tag,
 or with an explicit empty tag, use their Go field name, matching reflection
 decoding.
 
-Tag options follow the comma-separated `encoding/json/v2` grammar. The
+Tag options follow the comma-separated `encoding/json/v2` grammar, with one
+difference: a single-quoted option that does not start with a letter or `_`,
+such as `'123'`, is an unknown option. Unknown options are ignored. The
 `maxsize:N` option can be applied to maps, MMDB arrays decoded into slices,
 strings, and bytes:
 

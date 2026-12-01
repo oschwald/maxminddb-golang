@@ -1298,16 +1298,17 @@ func TestGenerateRejectsInvalidUTF8MaxMindDBTag(t *testing.T) {
 	t.Chdir(dir)
 	err := run([]string{"model.go"})
 	require.ErrorContains(t, err, "model.go:4")
-	require.ErrorContains(t, err, "invalid UTF-8 maxminddb struct tag")
+	require.ErrorContains(t, err, "invalid maxminddb struct tag: must be valid UTF-8")
 }
 
 func TestGenerateRejectsMalformedMaxMindDBTags(t *testing.T) {
 	tests := []struct {
-		name string
-		tag  string
+		name    string
+		tag     string
+		wantErr string
 	}{
-		{name: "missing colon", tag: `maxminddb"name"`},
-		{name: "unterminated", tag: `maxminddb:"name`},
+		{name: "missing colon", tag: `maxminddb"name"`, wantErr: "missing quoted value"},
+		{name: "unterminated", tag: `maxminddb:"name`, wantErr: "unterminated value"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1317,7 +1318,7 @@ func TestGenerateRejectsMalformedMaxMindDBTags(t *testing.T) {
 			)
 			t.Chdir(dir)
 			err := run([]string{"model.go"})
-			require.ErrorContains(t, err, "maxminddb struct tag")
+			require.ErrorContains(t, err, "invalid maxminddb struct tag: "+tt.wantErr)
 		})
 	}
 }

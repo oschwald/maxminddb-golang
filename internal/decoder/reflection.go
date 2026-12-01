@@ -9,10 +9,8 @@ import (
 	"math/big"
 	"reflect"
 	"slices"
-	"strings"
 	"sync"
 	"sync/atomic"
-	"unicode/utf8"
 
 	"github.com/oschwald/maxminddb-golang/v2/internal/maxminddbtag"
 	"github.com/oschwald/maxminddb-golang/v2/internal/mmdberrors"
@@ -3091,11 +3089,15 @@ func makeStructFieldsWithStack(
 			fieldName := field.Name
 			hasTag := false
 			var tagOptions maxminddbtag.Options
-			if validationErr == nil {
-				validationErr = validateRawMaxMindDBTagValue(field, string(field.Tag))
+			tag, ok, err := maxminddbtag.Lookup(string(field.Tag))
+			if validationErr == nil && err != nil {
+				validationErr = fmt.Errorf(
+					"invalid maxminddb struct tag on field %q: %w",
+					field.Name,
+					err,
+				)
 			}
-			if tag, ok := field.Tag.Lookup("maxminddb"); ok {
-				var err error
+			if ok {
 				tagOptions, err = parseFieldTag(field, tag)
 				if validationErr == nil && err != nil {
 					validationErr = err
@@ -3296,30 +3298,6 @@ func classifyValueTypeWithUnwrapped(
 	default:
 		return dispatchPlain, nil
 	}
-}
-
-func validateRawMaxMindDBTagValue(field reflect.StructField, rawTag string) error {
-	const key = `maxminddb:"`
-
-	start := strings.Index(rawTag, key)
-	if start == -1 {
-		return nil
-	}
-
-	start += len(key)
-	end := strings.IndexByte(rawTag[start:], '"')
-	if end == -1 {
-		return nil
-	}
-
-	if !utf8.ValidString(rawTag[start : start+end]) {
-		return fmt.Errorf(
-			"invalid maxminddb struct tag on field %q: must be valid UTF-8",
-			field.Name,
-		)
-	}
-
-	return nil
 }
 
 // reindex optimizes field indices to avoid bounds checks during runtime.
