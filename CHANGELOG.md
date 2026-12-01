@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `NetworksWithin` now skips aliases of the IPv4 subtree when the prefix
+  starts inside an alias, such as `2002:100::/24` or `::ffff:1.0.0.0/104`.
+  Before, it skipped an alias only when the prefix contained the whole alias,
+  such as `2002::/16`. To iterate over these networks, use
+  `IncludeAliasedNetworks`.
 - An embedded struct with a `maxminddb` name tag is now decoded only as a
   named field, as in `encoding/json`. Before, its fields were also promoted to
   the parent, so a key at the parent level could fill a field of the embedded
