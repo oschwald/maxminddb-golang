@@ -876,13 +876,6 @@ func checkLoadedOutput(diagnostics io.Writer, pkgs []*packages.Package, path str
 	return nil
 }
 
-func excludedOutputError(path string) error {
-	return fmt.Errorf(
-		"output %q is excluded from the package build by its file name or build constraints",
-		filepath.Base(path),
-	)
-}
-
 // containsFile reports whether files names path, allowing for the go command
 // spelling the package directory differently.
 //
@@ -908,6 +901,13 @@ func containsFile(files []string, path string) (bool, error) {
 		}
 	}
 	return false, firstErr
+}
+
+func excludedOutputError(path string) error {
+	return fmt.Errorf(
+		"output %q is excluded from the package build by its file name or build constraints",
+		filepath.Base(path),
+	)
 }
 
 func writePackageErrors(diagnostics io.Writer, pkgs []*packages.Package) int {
@@ -2530,39 +2530,6 @@ func (g *generator) errorExpression(plan *decodePlan, name string) string {
 	return name
 }
 
-// prepareLocalNames records every package-level name that generated code may
-// refer to: the package's own declarations, the generated imports, and the
-// generated helpers. Locals and parameters must not shadow any of them, or a
-// field type with the same name would resolve to the local instead.
-func (g *generator) prepareLocalNames() {
-	scope := g.pkg.Types.Scope()
-	g.reservedNames = make(map[string]bool, scope.Len()+len(g.importNames)+len(g.structs)+2)
-	for _, name := range scope.Names() {
-		g.reservedNames[name] = true
-	}
-	for _, name := range g.importNames {
-		g.reservedNames[name] = true
-	}
-	for named := range g.structs {
-		g.reservedNames[g.helperName(named)] = true
-	}
-	for _, helper := range g.inferred {
-		g.reservedNames[helper.name] = true
-		for _, parameter := range helper.params {
-			g.reservedNames[parameter.Obj().Name()] = true
-		}
-	}
-	if g.byteSlicePlan != nil {
-		g.reservedNames[g.bytesHelperName()] = true
-		g.reservedNames[g.byteSliceHelperName()] = true
-	}
-	g.localNames = make(map[string]string)
-	g.seenFieldsName = "seenFields"
-	for suffix := 1; g.reservedNames[g.seenFieldsName]; suffix++ {
-		g.seenFieldsName = "seenFields" + strconv.Itoa(suffix)
-	}
-}
-
 // local returns the name to use for a generated local or parameter. A name
 // that is reserved gets trailing underscores until it is free. No requested
 // name ends in an underscore, fixed names never end in a digit, and numbered
@@ -2791,6 +2758,39 @@ func (g *generator) collectTypeImports(t types.Type) {
 		}
 		return pkg.Name()
 	})
+}
+
+// prepareLocalNames records every package-level name that generated code may
+// refer to: the package's own declarations, the generated imports, and the
+// generated helpers. Locals and parameters must not shadow any of them, or a
+// field type with the same name would resolve to the local instead.
+func (g *generator) prepareLocalNames() {
+	scope := g.pkg.Types.Scope()
+	g.reservedNames = make(map[string]bool, scope.Len()+len(g.importNames)+len(g.structs)+2)
+	for _, name := range scope.Names() {
+		g.reservedNames[name] = true
+	}
+	for _, name := range g.importNames {
+		g.reservedNames[name] = true
+	}
+	for named := range g.structs {
+		g.reservedNames[g.helperName(named)] = true
+	}
+	for _, helper := range g.inferred {
+		g.reservedNames[helper.name] = true
+		for _, parameter := range helper.params {
+			g.reservedNames[parameter.Obj().Name()] = true
+		}
+	}
+	if g.byteSlicePlan != nil {
+		g.reservedNames[g.bytesHelperName()] = true
+		g.reservedNames[g.byteSliceHelperName()] = true
+	}
+	g.localNames = make(map[string]string)
+	g.seenFieldsName = "seenFields"
+	for suffix := 1; g.reservedNames[g.seenFieldsName]; suffix++ {
+		g.seenFieldsName = "seenFields" + strconv.Itoa(suffix)
+	}
 }
 
 type generatedImport struct {
