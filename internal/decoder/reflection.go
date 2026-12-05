@@ -3187,7 +3187,6 @@ func makeStructFields(rootType reflect.Type) *fieldsType {
 	return makeStructFieldsWithStack(rootType, map[reflect.Type]bool{rootType: true})
 }
 
-//nolint:gocyclo // Field discovery keeps validation and precedence rules in one traversal.
 func makeStructFieldsWithStack(
 	rootType reflect.Type,
 	stack map[reflect.Type]bool,
@@ -3267,57 +3266,85 @@ func makeStructFieldsWithStack(
 				continue
 			}
 
-			// Resolve dispatch strategy once per field. Custom unmarshaler
-			// possibility takes precedence over fast-path eligibility so a named
-			// primitive type with a custom pointer receiver takes the slow path.
-			// The switch is exhaustive because dispatchPlain is the fallback.
-			fieldType := field.Type
-			unwrappedFieldType := unwrapPtrType(fieldType)
-			var dispatch fieldDispatch
-			var elemDispatch fieldDispatch
-			var structFields *fieldsType
-			maxSizeCustom := mayImplementUnmarshaler(unwrappedFieldType)
-			maxSizeKinds, maxSizeSupported := maxSizeKindsForField(
-				fieldType,
-				maxSizeCustom,
-			)
-			switch {
-			case field.Anonymous && !field.IsExported() && fieldType.Kind() == reflect.Pointer:
-				// Reflection cannot set an embedded pointer to an unexported
-				// struct. Only decodeValueImpl checks for that.
-				dispatch = dispatchPlain
-				if maxSizeCustom {
-					dispatch = dispatchUnmarshaler
-				}
-			case tagOptions.HasMaxSize && maxSizeSupported:
-				dispatch = dispatchMaxSize
-			case !maxSizeCustom && fieldType.Kind() == reflect.Slice && fieldType != sliceType:
-				dispatch = dispatchSlice
-				elemDispatch, structFields = classifyValueType(fieldType.Elem(), stack)
-			default:
-				dispatch, structFields = classifyValueTypeWithUnwrapped(
-					fieldType,
-					unwrappedFieldType,
-					maxSizeCustom,
-					stack,
-				)
-			}
-			allFields = append(allFields, fieldInfo{
-				index:         fieldIndex, // Will be reindexed later for optimization
-				name:          fieldName,
-				hasTag:        hasTag,
-				depth:         entry.depth,
-				structFields:  structFields,
-				dispatch:      dispatch,
-				elemDispatch:  elemDispatch,
-				maxSize:       tagOptions.MaxSize,
-				maxSizeKinds:  maxSizeKinds,
-				maxSizeCustom: maxSizeCustom,
-			})
+			info := classifyField(field, tagOptions, stack)
+			info.index = fieldIndex // Will be reindexed later for optimization
+			info.name = fieldName
+			info.hasTag = hasTag
+			info.depth = entry.depth
+			allFields = append(allFields, info)
 		}
 	}
 
-	// Apply precedence rules to resolve field conflicts
+	namedFields := dominantFields(allFields)
+
+	fields := &fieldsType{
+		namedFields:       namedFields,
+		fingerprintFields: makeFingerprintFields(namedFields),
+		validationErr:     validationErr,
+		customUnmarshaler: mayImplementUnmarshaler(rootType),
+	}
+
+	// Reindex all fields for optimized access
+	fields.reindex()
+
+	return fields
+}
+
+// classifyField resolves the dispatch strategy once per field. Custom
+// unmarshaler possibility takes precedence over fast-path eligibility so a
+// named primitive type with a custom pointer receiver takes the slow path.
+// The switch is exhaustive because dispatchPlain is the fallback.
+//
+// The caller must set index, name, hasTag and depth in the result.
+func classifyField(
+	field reflect.StructField,
+	tagOptions maxminddbtag.Options,
+	stack map[reflect.Type]bool,
+) fieldInfo {
+	fieldType := field.Type
+	unwrappedFieldType := unwrapPtrType(fieldType)
+	var dispatch fieldDispatch
+	var elemDispatch fieldDispatch
+	var structFields *fieldsType
+	maxSizeCustom := mayImplementUnmarshaler(unwrappedFieldType)
+	maxSizeKinds, maxSizeSupported := maxSizeKindsForField(
+		fieldType,
+		maxSizeCustom,
+	)
+	switch {
+	case field.Anonymous && !field.IsExported() && fieldType.Kind() == reflect.Pointer:
+		// Reflection cannot set an embedded pointer to an unexported
+		// struct. Only decodeValueImpl checks for that.
+		dispatch = dispatchPlain
+		if maxSizeCustom {
+			dispatch = dispatchUnmarshaler
+		}
+	case tagOptions.HasMaxSize && maxSizeSupported:
+		dispatch = dispatchMaxSize
+	case !maxSizeCustom && fieldType.Kind() == reflect.Slice && fieldType != sliceType:
+		dispatch = dispatchSlice
+		elemDispatch, structFields = classifyValueType(fieldType.Elem(), stack)
+	default:
+		dispatch, structFields = classifyValueTypeWithUnwrapped(
+			fieldType,
+			unwrappedFieldType,
+			maxSizeCustom,
+			stack,
+		)
+	}
+	return fieldInfo{
+		structFields:  structFields,
+		dispatch:      dispatch,
+		elemDispatch:  elemDispatch,
+		maxSize:       tagOptions.MaxSize,
+		maxSizeKinds:  maxSizeKinds,
+		maxSizeCustom: maxSizeCustom,
+	}
+}
+
+// dominantFields applies the precedence rules to fields with the same name
+// and returns the field that wins for each name.
+func dominantFields(allFields []fieldInfo) map[string]*fieldInfo {
 	// Pre-size the map based on field count for better memory efficiency
 	namedFields := make(map[string]*fieldInfo, len(allFields))
 	fieldsByName := make(map[string][]fieldInfo, len(allFields))
@@ -3373,17 +3400,7 @@ func makeStructFieldsWithStack(
 		namedFields[name] = &flatFields[len(flatFields)-1]
 	}
 
-	fields := &fieldsType{
-		namedFields:       namedFields,
-		fingerprintFields: makeFingerprintFields(namedFields),
-		validationErr:     validationErr,
-		customUnmarshaler: mayImplementUnmarshaler(rootType),
-	}
-
-	// Reindex all fields for optimized access
-	fields.reindex()
-
-	return fields
+	return namedFields
 }
 
 func cachedSliceElemInfo(elemType reflect.Type) sliceElemInfo {
