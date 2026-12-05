@@ -1784,12 +1784,10 @@ func classifyMapKey(
 		return false, false
 	case keyKind == reflect.Pointer:
 		return false, budgetsPointerKey(keyType, size, depth)
-	case keyKind == reflect.String:
-		return reflect.PointerTo(keyType).NumMethod() != 0 &&
-			mayImplementUnmarshaler(keyType), false
 	default:
-		// Past the depth limit, the key goes through decodeValue, which
-		// returns the depth error before it calls the unmarshaler.
+		// Past the depth limit, the decoder returns the depth error before
+		// it calls the unmarshaler. A key of a string kind gets the error
+		// from the map value, and any other key from decodeValue.
 		return depth <= maximumDataStructureDepth &&
 			reflect.PointerTo(keyType).NumMethod() != 0 &&
 			mayImplementUnmarshaler(keyType), false

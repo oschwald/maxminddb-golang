@@ -155,14 +155,33 @@ func (key *countingStructMapKey) UnmarshalMaxMindDBCursor(cursor Cursor) (Cursor
 	return next, err
 }
 
+type countingStringMapKey string
+
+func (key *countingStringMapKey) UnmarshalMaxMindDBCursor(cursor Cursor) (Cursor, error) {
+	countingStructMapKeyCalls++
+	value, next, err := cursor.ReadString()
+	*key = countingStringMapKey(value)
+	return next, err
+}
+
 func TestMapKeyCustomUnmarshalDepthLimit(t *testing.T) {
+	t.Run("struct key", func(t *testing.T) {
+		testMapKeyCustomUnmarshalDepthLimit(t, reflect.TypeFor[map[countingStructMapKey]bool]())
+	})
+	t.Run("string key", func(t *testing.T) {
+		testMapKeyCustomUnmarshalDepthLimit(t, reflect.TypeFor[map[countingStringMapKey]bool]())
+	})
+}
+
+func testMapKeyCustomUnmarshalDepthLimit(t *testing.T, mapType reflect.Type) {
+	t.Helper()
 	for _, mapDepth := range []int{
 		maximumDataStructureDepth - 1,
 		maximumDataStructureDepth,
 		maximumDataStructureDepth + 1,
 	} {
 		t.Run(strconv.Itoa(mapDepth), func(t *testing.T) {
-			typ := reflect.TypeFor[map[countingStructMapKey]bool]()
+			typ := mapType
 			data := make([]byte, 0, mapDepth*2+5)
 			for range mapDepth - 1 {
 				typ = reflect.SliceOf(typ)
