@@ -2555,89 +2555,6 @@ func (g *generator) localID(stem string, id int) string {
 	return g.local(stem + strconv.Itoa(id))
 }
 
-// checkShadowedBuiltins rejects a package-level declaration that shadows a Go
-// builtin that generated code relies on, such as a function named clear. Go
-// cannot refer to a shadowed builtin, and the output might still compile and
-// call the package's declaration instead. The check renders the output once
-// with package types qualified by a marker, so every bare identifier left is
-// one the generator wrote itself rather than a user type it meant to name.
-func (g *generator) checkShadowedBuiltins() error {
-	g.localTypeQualifier = "maxminddbGenLocal"
-	source := g.renderSource("")
-	g.localTypeQualifier = ""
-	g.nextID = 0
-	file, err := parser.ParseFile(token.NewFileSet(), "", source, parser.SkipObjectResolution)
-	if err != nil {
-		// The real render reports the problem with the package's own names.
-		return nil //nolint:nilerr // Reported by render.
-	}
-	scope := g.pkg.Types.Scope()
-	shadowed := make(map[string]types.Object)
-	// Skip the package clause, which names the package rather than a builtin.
-	for _, declaration := range file.Decls {
-		ast.Inspect(declaration, func(node ast.Node) bool {
-			return inspectBuiltinUse(node, scope, shadowed)
-		})
-	}
-	if len(shadowed) == 0 {
-		return nil
-	}
-	names := make([]string, 0, len(shadowed))
-	for name := range shadowed {
-		names = append(names, name)
-	}
-	slices.Sort(names)
-	errs := make([]error, 0, len(names))
-	for _, name := range names {
-		errs = append(errs, g.positionError(
-			shadowed[name].Pos(),
-			"declaration of %s shadows the Go builtin that generated code uses; rename it",
-			name,
-		))
-	}
-	return errors.Join(errs...)
-}
-
-func inspectBuiltinUse(node ast.Node, scope *types.Scope, shadowed map[string]types.Object) bool {
-	switch node := node.(type) {
-	case *ast.SelectorExpr:
-		// Only the operand can name a builtin; the selector names a member.
-		ast.Inspect(node.X, func(child ast.Node) bool {
-			return inspectBuiltinUse(child, scope, shadowed)
-		})
-		return false
-	case *ast.Field:
-		// Only the type can name a builtin; the names declare parameters,
-		// struct fields, or methods, such as a field in a type argument.
-		if node.Type != nil {
-			ast.Inspect(node.Type, func(child ast.Node) bool {
-				return inspectBuiltinUse(child, scope, shadowed)
-			})
-		}
-		return false
-	case *ast.Ident:
-		builtin := types.Universe.Lookup(node.Name)
-		if builtin == nil {
-			return false
-		}
-		object := scope.Lookup(node.Name)
-		if object == nil {
-			return false
-		}
-		// An alias such as `type byte = uint8` names the builtin's own type.
-		if _, ok := object.(*types.TypeName); ok {
-			if _, ok := builtin.(*types.TypeName); ok &&
-				types.Identical(object.Type(), builtin.Type()) {
-				return false
-			}
-		}
-		shadowed[node.Name] = object
-		return false
-	default:
-		return true
-	}
-}
-
 func (g *generator) id() int {
 	g.nextID++
 	return g.nextID
@@ -2790,6 +2707,89 @@ func (g *generator) prepareLocalNames() {
 	g.seenFieldsName = "seenFields"
 	for suffix := 1; g.reservedNames[g.seenFieldsName]; suffix++ {
 		g.seenFieldsName = "seenFields" + strconv.Itoa(suffix)
+	}
+}
+
+// checkShadowedBuiltins rejects a package-level declaration that shadows a Go
+// builtin that generated code relies on, such as a function named clear. Go
+// cannot refer to a shadowed builtin, and the output might still compile and
+// call the package's declaration instead. The check renders the output once
+// with package types qualified by a marker, so every bare identifier left is
+// one the generator wrote itself rather than a user type it meant to name.
+func (g *generator) checkShadowedBuiltins() error {
+	g.localTypeQualifier = "maxminddbGenLocal"
+	source := g.renderSource("")
+	g.localTypeQualifier = ""
+	g.nextID = 0
+	file, err := parser.ParseFile(token.NewFileSet(), "", source, parser.SkipObjectResolution)
+	if err != nil {
+		// The real render reports the problem with the package's own names.
+		return nil //nolint:nilerr // Reported by render.
+	}
+	scope := g.pkg.Types.Scope()
+	shadowed := make(map[string]types.Object)
+	// Skip the package clause, which names the package rather than a builtin.
+	for _, declaration := range file.Decls {
+		ast.Inspect(declaration, func(node ast.Node) bool {
+			return inspectBuiltinUse(node, scope, shadowed)
+		})
+	}
+	if len(shadowed) == 0 {
+		return nil
+	}
+	names := make([]string, 0, len(shadowed))
+	for name := range shadowed {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	errs := make([]error, 0, len(names))
+	for _, name := range names {
+		errs = append(errs, g.positionError(
+			shadowed[name].Pos(),
+			"declaration of %s shadows the Go builtin that generated code uses; rename it",
+			name,
+		))
+	}
+	return errors.Join(errs...)
+}
+
+func inspectBuiltinUse(node ast.Node, scope *types.Scope, shadowed map[string]types.Object) bool {
+	switch node := node.(type) {
+	case *ast.SelectorExpr:
+		// Only the operand can name a builtin; the selector names a member.
+		ast.Inspect(node.X, func(child ast.Node) bool {
+			return inspectBuiltinUse(child, scope, shadowed)
+		})
+		return false
+	case *ast.Field:
+		// Only the type can name a builtin; the names declare parameters,
+		// struct fields, or methods, such as a field in a type argument.
+		if node.Type != nil {
+			ast.Inspect(node.Type, func(child ast.Node) bool {
+				return inspectBuiltinUse(child, scope, shadowed)
+			})
+		}
+		return false
+	case *ast.Ident:
+		builtin := types.Universe.Lookup(node.Name)
+		if builtin == nil {
+			return false
+		}
+		object := scope.Lookup(node.Name)
+		if object == nil {
+			return false
+		}
+		// An alias such as `type byte = uint8` names the builtin's own type.
+		if _, ok := object.(*types.TypeName); ok {
+			if _, ok := builtin.(*types.TypeName); ok &&
+				types.Identical(object.Type(), builtin.Type()) {
+				return false
+			}
+		}
+		shadowed[node.Name] = object
+		return false
+	default:
+		return true
 	}
 }
 

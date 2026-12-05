@@ -293,19 +293,6 @@ func appendUnique(values []string, value string) []string {
 	return append(values, value)
 }
 
-func combineBuildConstraints(values []string) string {
-	if len(values) == 0 {
-		return ""
-	}
-	if len(values) == 1 {
-		return values[0]
-	}
-	for i, value := range values {
-		values[i] = "(" + value + ")"
-	}
-	return strings.Join(values, " && ")
-}
-
 func splitBuildSuffix(filename string) (stem, suffix, buildConstraint string) {
 	stem = strings.TrimSuffix(filename, filepath.Ext(filename))
 	parts := strings.Split(stem, "_")
@@ -458,4 +445,17 @@ func ignoreNotExist(err error) error {
 		return nil
 	}
 	return err
+}
+
+func combineBuildConstraints(values []string) string {
+	if len(values) == 0 {
+		return ""
+	}
+	if len(values) == 1 {
+		return values[0]
+	}
+	for i, value := range values {
+		values[i] = "(" + value + ")"
+	}
+	return strings.Join(values, " && ")
 }
