@@ -244,6 +244,7 @@ func TestMapKeyPayloadBoundary(t *testing.T) {
 		for _, out := range []any{
 			new(map[countingStructMapKey]uint16),
 			new(map[*countingStructMapKey]uint16),
+			new(map[*countingOffsetMapKey]uint16),
 		} {
 			countingStructMapKeyCalls = 0
 			requireExpansionLimit(t, decodeAt(buf, root, out))
@@ -1259,4 +1260,62 @@ func TestCustomDecoderTraversalIsCallerBounded(t *testing.T) {
 	var out callerBoundedWalker
 	require.NoError(t, decodeAt(binaryFanOutDepth(depth), 0, &out))
 	require.Equal(t, 1<<depth, out.leaves)
+}
+
+// TestOffsetMapKeysAreNotCharged checks that a key that stores only its
+// database offset does not use the payload allowance, with or without
+// pointer layers on the key type.
+func TestOffsetMapKeysAreNotCharged(t *testing.T) {
+	const keySize = 4 << 10
+	count := decodePayloadBudgetBytes/keySize + 1
+	buf, root := pointer4KKeyMap(count)
+
+	var plain map[uintptr]uint16
+	require.NoError(t, decodeAt(buf, root, &plain))
+	require.NotEmpty(t, plain)
+
+	// Each pointer key is a new pointer, so no two entries share a key.
+	var pointer map[*uintptr]uint16
+	require.NoError(t, decodeAt(buf, root, &pointer))
+	require.Len(t, pointer, count)
+
+	var double map[**uintptr]uint16
+	require.NoError(t, decodeAt(buf, root, &double))
+	require.Len(t, double, count)
+
+	type namedOffset uintptr
+	var named map[*namedOffset]uint16
+	require.NoError(t, decodeAt(buf, root, &named))
+	require.Len(t, named, count)
+}
+
+// countingOffsetMapKey is a uintptr type with an unmarshaler. Its key bytes
+// go to the unmarshaler, so the decoder charges them.
+type countingOffsetMapKey uintptr
+
+func (key *countingOffsetMapKey) UnmarshalMaxMindDBCursor(cursor Cursor) (Cursor, error) {
+	countingStructMapKeyCalls++
+	value, next, err := cursor.ReadString()
+	*key = countingOffsetMapKey(len(value))
+	return next, err
+}
+
+// TestOffsetMapKeyErrorPathIsBounded checks that an error for the value of
+// an offset key does not carry a copy of a key over the payload allowance.
+func TestOffsetMapKeyErrorPathIsBounded(t *testing.T) {
+	// One key over the allowance. Its value is a uint16, not a string.
+	buf := stringLeaf(decodePayloadBudgetBytes + 1)
+	root := uint(len(buf))
+	buf = append(buf, mapHeader(1)...)
+	buf = append(buf, ptr(0)...)
+	buf = append(buf, 0xA0)
+
+	for _, out := range []any{
+		new(map[uintptr]string),
+		new(map[*uintptr]string),
+	} {
+		err := decodeAt(buf, root, out)
+		require.Error(t, err)
+		require.Less(t, len(err.Error()), 1024)
+	}
 }
