@@ -10,6 +10,7 @@ import (
 	"go/parser"
 	"go/token"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime/debug"
@@ -218,28 +219,45 @@ func validateOutputPath(cwd, output string) (string, error) {
 	if dir == "" {
 		dir = "."
 	}
-	if !sameDirectory(dir, cwd) {
+	same, err := sameDirectory(dir, cwd)
+	if err != nil {
+		return "", fmt.Errorf("checking the directory of output %q: %w", output, err)
+	}
+	if !same {
 		return "", fmt.Errorf("output %q is not in the current package directory", output)
 	}
 	path := filepath.Join(cwd, name)
-	if info, err := os.Stat(path); err == nil && info.IsDir() {
+	info, err := os.Stat(path)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return "", fmt.Errorf("checking output %q: %w", output, err)
+	}
+	if err == nil && info.IsDir() {
 		return "", fmt.Errorf("output %q is a directory, not a Go source file", output)
 	}
 	return path, nil
 }
 
 // sameDirectory reports whether two paths name the same existing directory,
-// including when one of them reaches it through a symlink.
-func sameDirectory(a, b string) bool {
+// including when one of them reaches it through a symlink. A path that does
+// not exist is not the same directory as any other. Any other os.Stat failure
+// is an error.
+func sameDirectory(a, b string) (bool, error) {
 	aInfo, err := os.Stat(a)
 	if err != nil {
-		return false
+		return false, ignoreNotExist(err)
 	}
 	bInfo, err := os.Stat(b)
 	if err != nil {
-		return false
+		return false, ignoreNotExist(err)
 	}
-	return os.SameFile(aInfo, bInfo)
+	return os.SameFile(aInfo, bInfo), nil
+}
+
+func ignoreNotExist(err error) error {
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	return err
 }
 
 func loadInputFile(

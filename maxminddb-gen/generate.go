@@ -847,16 +847,30 @@ func (g *generator) validateGeneratedPackage(
 	if err != nil {
 		return err
 	}
-	// An excluded output also leaves the package without its decoders, so
-	// report the exclusion instead of the type errors that follow from it.
-	if len(pkgs) == 1 && len(pkgs[0].CompiledGoFiles) > 0 &&
-		!containsFile(pkgs[0].CompiledGoFiles, path) {
-		return excludedOutputError(path)
+	return checkLoadedOutput(diagnostics, pkgs, path)
+}
+
+// checkLoadedOutput reports the errors of the loaded package and checks that
+// the package build includes the output file at path.
+func checkLoadedOutput(diagnostics io.Writer, pkgs []*packages.Package, path string) error {
+	included := false
+	if len(pkgs) == 1 {
+		var err error
+		included, err = containsFile(pkgs[0].CompiledGoFiles, path)
+		if err != nil {
+			return err
+		}
+		// An excluded output also leaves the package without its decoders,
+		// so report the exclusion instead of the type errors that follow
+		// from it.
+		if !included && len(pkgs[0].CompiledGoFiles) > 0 {
+			return excludedOutputError(path)
+		}
 	}
 	if writePackageErrors(diagnostics, pkgs) != 0 || len(pkgs) != 1 {
 		return errors.New("validating generated package")
 	}
-	if !containsFile(pkgs[0].CompiledGoFiles, path) {
+	if !included {
 		return excludedOutputError(path)
 	}
 	return nil
@@ -871,19 +885,29 @@ func excludedOutputError(path string) error {
 
 // containsFile reports whether files names path, allowing for the go command
 // spelling the package directory differently.
-func containsFile(files []string, path string) bool {
+//
+// It returns the first error from a directory comparison only when no file
+// names path.
+func containsFile(files []string, path string) (bool, error) {
 	path = filepath.Clean(path)
+	var firstErr error
 	for _, file := range files {
 		file = filepath.Clean(file)
 		if file == path {
-			return true
+			return true, nil
 		}
-		if filepath.Base(file) == filepath.Base(path) &&
-			sameDirectory(filepath.Dir(file), filepath.Dir(path)) {
-			return true
+		if filepath.Base(file) != filepath.Base(path) {
+			continue
+		}
+		same, err := sameDirectory(filepath.Dir(file), filepath.Dir(path))
+		if err != nil && firstErr == nil {
+			firstErr = fmt.Errorf("comparing %q with output %q: %w", file, path, err)
+		}
+		if same {
+			return true, nil
 		}
 	}
-	return false
+	return false, firstErr
 }
 
 func writePackageErrors(diagnostics io.Writer, pkgs []*packages.Package) int {

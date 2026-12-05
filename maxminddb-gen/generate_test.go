@@ -17,6 +17,7 @@ import (
 	"runtime/debug"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -3646,4 +3647,43 @@ func testGeneratedPackageWithEnv(t *testing.T, env ...string) {
 	command.Env = append(os.Environ(), env...)
 	output, err := command.CombinedOutput()
 	require.NoError(t, err, "%s", output)
+}
+
+func TestSameDirectoryReturnsStatErrors(t *testing.T) {
+	dir := t.TempDir()
+
+	same, err := sameDirectory(dir, dir)
+	require.NoError(t, err)
+	require.True(t, same)
+
+	same, err = sameDirectory(filepath.Join(dir, "missing"), dir)
+	require.NoError(t, err)
+	require.False(t, same)
+
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows reports a file used as a directory as a missing path")
+	}
+	file := filepath.Join(dir, "file")
+	require.NoError(t, os.WriteFile(file, nil, 0o600))
+	_, err = sameDirectory(filepath.Join(file, "sub"), dir)
+	require.ErrorIs(t, err, syscall.ENOTDIR)
+
+	_, err = validateOutputPath(dir, filepath.Join(file, "sub", "out.go"))
+	require.ErrorIs(t, err, syscall.ENOTDIR)
+
+	unreadable := filepath.Join(file, "sub", "out.go")
+	output := filepath.Join(dir, "out.go")
+	_, err = containsFile([]string{unreadable}, output)
+	require.ErrorIs(t, err, syscall.ENOTDIR)
+
+	// A later exact match wins over an earlier stat error.
+	found, err := containsFile([]string{unreadable, output}, output)
+	require.NoError(t, err)
+	require.True(t, found)
+
+	// The output file itself cannot be read.
+	loop := filepath.Join(dir, "loop.go")
+	require.NoError(t, os.Symlink("loop.go", loop))
+	_, err = validateOutputPath(dir, loop)
+	require.ErrorIs(t, err, syscall.ELOOP)
 }
