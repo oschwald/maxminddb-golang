@@ -826,3 +826,83 @@ func TestEmbeddedPointerResetOnFieldError(t *testing.T) {
 	require.Error(t, d.Decode(0, &promoted))
 	require.NotNil(t, promoted.UnexportedEmbeddedPointerParent)
 }
+
+// TestUnexportedEmbeddedPointerKeepsPointersAbove tests the error for a nil
+// embedded pointer to an unexported struct. Every pointer that the decoder
+// allocated above that pointer stays set. So do the fields that the decoder
+// set before the error.
+func TestUnexportedEmbeddedPointerKeepsPointersAbove(t *testing.T) {
+	type Parent struct {
+		*unexportedEmbeddedPointerTarget
+
+		First string `maxminddb:"first"`
+	}
+	const wantErr = "at offset 0, path /outer/s: cannot set embedded pointer to " +
+		"unexported struct type decoder.unexportedEmbeddedPointerTarget"
+	// {outer: {first: "a", s: "x"}}
+	nested := []byte{
+		0xe1, 0x45, 'o', 'u', 't', 'e', 'r',
+		0xe2, 0x45, 'f', 'i', 'r', 's', 't', 0x41, 'a', 0x41, 's', 0x41, 'x',
+	}
+
+	t.Run("embedded pointer with name tag", func(t *testing.T) {
+		var got struct {
+			*Parent `maxminddb:"outer"`
+		}
+		d := New(nested)
+		require.EqualError(t, d.Decode(0, &got), wantErr)
+		require.NotNil(t, got.Parent)
+		require.Equal(t, "a", got.First)
+	})
+
+	t.Run("named pointer field", func(t *testing.T) {
+		var got struct {
+			Outer **Parent `maxminddb:"outer"`
+		}
+		d := New(nested)
+		require.EqualError(t, d.Decode(0, &got), wantErr)
+		require.NotNil(t, got.Outer)
+		require.NotNil(t, *got.Outer)
+		require.Equal(t, "a", (*got.Outer).First)
+	})
+
+	// {outer: {k: {first: "a", s: "x"}}}
+	inMap := append([]byte{0xe1, 0x45, 'o', 'u', 't', 'e', 'r', 0xe1, 0x41, 'k'}, nested[7:]...)
+	const wantMapErr = "at offset 0, path /outer/k/s: cannot set embedded pointer to " +
+		"unexported struct type decoder.unexportedEmbeddedPointerTarget"
+
+	t.Run("pointer to map of pointers", func(t *testing.T) {
+		var got struct {
+			Outer *map[string]*Parent `maxminddb:"outer"`
+		}
+		d := New(inMap)
+		require.EqualError(t, d.Decode(0, &got), wantMapErr)
+		require.NotNil(t, got.Outer)
+		require.Contains(t, *got.Outer, "k")
+		require.Equal(t, "a", (*got.Outer)["k"].First)
+	})
+
+	t.Run("slice of pointers", func(t *testing.T) {
+		var got struct {
+			Outer []*Parent `maxminddb:"outer"`
+		}
+		// {outer: [{first: "a", s: "x"}]}
+		d := New(append([]byte{0xe1, 0x45, 'o', 'u', 't', 'e', 'r', 0x01, 0x04}, nested[7:]...))
+		require.Error(t, d.Decode(0, &got))
+		require.Len(t, got.Outer, 1)
+		require.Equal(t, "a", got.Outer[0].First)
+	})
+
+	t.Run("embedded pointer above a named field", func(t *testing.T) {
+		type Mid struct {
+			Child UnexportedEmbeddedPointerParent `maxminddb:"child"`
+		}
+		var got struct {
+			*Mid
+		}
+		// {child: {s: "x"}}
+		d := New([]byte{0xe1, 0x45, 'c', 'h', 'i', 'l', 'd', 0xe1, 0x41, 's', 0x41, 'x'})
+		require.Error(t, d.Decode(0, &got))
+		require.NotNil(t, got.Mid)
+	})
+}

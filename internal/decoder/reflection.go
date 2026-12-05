@@ -768,7 +768,7 @@ func (d *ReflectionDecoder) decodeValueImpl(
 		return next, err
 	}
 	next, err := d.decodeFromType(typeNum, size, newOffset, result, depth+1)
-	if err != nil {
+	if err != nil && allocated.count != 0 && !keepsAllocatedPointers(err) {
 		allocated.rollback()
 	}
 	return next, err
@@ -1718,6 +1718,11 @@ func (d *ReflectionDecoder) decodeMap(
 				offset, err = d.decodeValueSkipUnmarshaler(offset, elemValue, depth)
 			}
 			if err != nil {
+				// A slice keeps the element that failed with this error,
+				// so a map keeps the entry.
+				if keepsAllocatedPointers(err) {
+					result.SetMapIndex(keyValue.Value, elemValue.Value)
+				}
 				// Report the database key. Only a plain string key is sure
 				// to hold the same text.
 				if plainStringKey {
@@ -2096,7 +2101,7 @@ func (d *ReflectionDecoder) decodeStructWithFields(
 		}
 		if err != nil {
 			// Reset an embedded pointer that this field allocated.
-			if newEmbedded.IsValid() && !keepsEmbeddedPointers(err) {
+			if newEmbedded.IsValid() && !keepsAllocatedPointers(err) {
 				newEmbedded.SetZero()
 			}
 			return 0, mmdberrors.PrependPath(err, string(key))
@@ -2135,7 +2140,7 @@ func (d *ReflectionDecoder) resolveEmbeddedStructField(
 		// The only pointer that fieldByIndexAlloc cannot allocate is an
 		// embedded pointer to an unexported struct. It is the first nil pointer
 		// that remains on the path. The caller keeps the exported pointers
-		// that fieldByIndexAlloc allocated above it. See keepsEmbeddedPointers.
+		// that fieldByIndexAlloc allocated above it. See keepsAllocatedPointers.
 		pointer := embedded.Value
 		for _, i := range fieldInfo.index {
 			if pointer.Kind() == reflect.Pointer {
@@ -2168,11 +2173,12 @@ func (e embeddedPointerError) Error() string {
 	return fmt.Sprintf("cannot set embedded pointer to unexported struct type %s", e.structType)
 }
 
-// keepsEmbeddedPointers reports whether a failed field decode keeps the
-// embedded pointers that it allocated. As in encoding/json/v2, the error for
-// a nil embedded pointer to an unexported struct keeps the exported pointers
-// above it, whether or not the embedded field has a name tag.
-func keepsEmbeddedPointers(err error) bool {
+// keepsAllocatedPointers reports whether a failed decode keeps the pointers
+// that it allocated. It does so for the error for a nil embedded pointer to
+// an unexported struct. Every pointer above that pointer stays set, embedded
+// or not. encoding/json/v2 does the same for an embedded field with no name
+// tag. Here the rule also covers an embedded field with a name tag.
+func keepsAllocatedPointers(err error) bool {
 	var target embeddedPointerError
 	return errors.As(err, &target)
 }
@@ -2429,7 +2435,9 @@ func (d *ReflectionDecoder) decodePointerStructWithFields(
 	}
 	newOffset, err = d.decodeStructWithFields(size, dataOffset, result, decodeDepth, fields)
 	if err != nil {
-		allocated.rollback()
+		if allocated.count != 0 && !keepsAllocatedPointers(err) {
+			allocated.rollback()
+		}
 		return 0, true, err
 	}
 	if pointerEndOffset != 0 {
