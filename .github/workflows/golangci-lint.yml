@@ -21,16 +21,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
-        with:
-          go-version-file: go.mod
+      # Install the tool versions in mise.lock, as the pre-commit hook and
+      # dev-bin/release.sh use them.
+      - uses: jdx/mise-action@v5
       - name: golangci-lint
-        uses: golangci/golangci-lint-action@v9
-        with:
-          version: latest
+        run: golangci-lint run
       - name: golangci-lint (cachemetrics)
-        uses: golangci/golangci-lint-action@v9
-        with:
-          version: latest
-          args: --build-tags=cachemetrics
-          skip-cache: true
+        run: golangci-lint run --build-tags=cachemetrics
