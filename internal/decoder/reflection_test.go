@@ -1255,15 +1255,16 @@ func TestStructDecodeAllKeyLengthsAndPointerSlices(t *testing.T) {
 func TestRejectRepeatedMetadataKeys(t *testing.T) {
 	// The maps have more keys than the on-stack key array holds.
 	const keyCount = 40
-	makeMap := func(lastKey string) []byte {
-		buf := mapHeader(keyCount)
-		for i := range keyCount - 1 {
+	makeMapOf := func(count int, lastKey string) []byte {
+		buf := mapHeader(count)
+		for i := range count - 1 {
 			buf = append(buf, encodedString(fmt.Sprintf("key%d", i))...)
 			buf = append(buf, 0xa0)
 		}
 		buf = append(buf, encodedString(lastKey)...)
 		return append(buf, 0xa0)
 	}
+	makeMap := func(lastKey string) []byte { return makeMapOf(keyCount, lastKey) }
 	withDescription := func(descriptions ...[]byte) []byte {
 		buf := mapHeader(len(descriptions))
 		for _, description := range descriptions {
@@ -1300,6 +1301,13 @@ func TestRejectRepeatedMetadataKeys(t *testing.T) {
 		wantErr        string
 	}{
 		{name: "distinct keys", buffer: makeMap("last")},
+		// A map with the 9 keys that the format defines is not sorted.
+		{name: "few distinct keys", buffer: makeMapOf(9, "last")},
+		{
+			name:    "one of few keys repeated",
+			buffer:  makeMapOf(9, "key3"),
+			wantErr: `repeated key "key3" in the metadata map`,
+		},
 		{
 			name:    "repeated key",
 			buffer:  makeMap("key3"),

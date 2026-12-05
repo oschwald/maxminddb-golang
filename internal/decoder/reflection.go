@@ -198,7 +198,7 @@ func (d *ReflectionDecoder) rejectRepeatedKeys(
 			return err
 		}
 		// Keys can share bytes through pointers. The budget bounds the bytes
-		// that the sort compares.
+		// that the check compares.
 		err = d.reserveExactPayload(uint(len(key)))
 		if err != nil {
 			return err
@@ -214,6 +214,21 @@ func (d *ReflectionDecoder) rejectRepeatedKeys(
 		if err != nil {
 			return err
 		}
+	}
+	// The format defines 9 metadata keys, and a later minor version can
+	// add more. Comparing each pair of up to 9 keys costs less than the
+	// sort, and Open runs this check every time. For more keys, the sort
+	// costs less.
+	const maxPairwiseKeys = 9
+	if len(keys) <= maxPairwiseKeys {
+		for i, key := range keys {
+			for _, earlier := range keys[:i] {
+				if bytes.Equal(earlier, key) {
+					return newRepeatedKeyError(key, mapName)
+				}
+			}
+		}
+		return nil
 	}
 	// Sort so that the check is not quadratic for a large hostile map.
 	slices.SortFunc(keys, bytes.Compare)
