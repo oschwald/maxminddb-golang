@@ -1365,3 +1365,22 @@ func TestRejectRepeatedMetadataKeys(t *testing.T) {
 	})
 	require.Zero(t, allocs)
 }
+
+func TestPredeclaredTypes(t *testing.T) {
+	for kind, typ := range predeclaredTypes {
+		if typ == nil {
+			continue
+		}
+		require.Equal(t, reflect.Kind(kind), typ.Kind())
+		require.Empty(t, typ.PkgPath())
+		require.True(t, isPredeclared(typ, typ.Kind()))
+	}
+
+	type named uint64
+	namedType := reflect.TypeFor[named]()
+	require.False(t, isPredeclared(namedType, namedType.Kind()))
+	sliceType := reflect.TypeFor[[]byte]()
+	require.False(t, isPredeclared(sliceType, sliceType.Kind()))
+	// UnsafePointer is past the end of the table.
+	require.False(t, isPredeclared(reflect.TypeFor[unsafe.Pointer](), reflect.UnsafePointer))
+}

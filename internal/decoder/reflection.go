@@ -741,7 +741,8 @@ func (d *ReflectionDecoder) decodeValueImpl(
 	// implement one of the interfaces. Struct decoding passes
 	// checkUnmarshaler=false when the per-field precomputation established the
 	// destination cannot match, avoiding reflective type assertions entirely.
-	if checkUnmarshaler && result.CanAddr() {
+	if checkUnmarshaler && result.CanAddr() &&
+		mayImplementUnmarshalerUnlessPredeclared(result.Type(), result.Kind()) {
 		next, handled, err := d.tryCustomUnmarshalField(offset, result.Value, &allocated)
 		if handled {
 			if err != nil {
@@ -775,7 +776,9 @@ func (d *ReflectionDecoder) decodeValueImpl(
 }
 
 // tryCustomUnmarshalField is tryCustomUnmarshal for the addressable value
-// result, when the type of result might implement an unmarshaler. It first
+// result. The caller first checks with
+// mayImplementUnmarshalerUnlessPredeclared that the type of result might
+// implement an unmarshaler. It first
 // prepares an unnamed struct with prepareUnnamedReceiver, and it reports
 // handled as false when the struct must be decoded by its fields.
 func (d *ReflectionDecoder) tryCustomUnmarshalField(
@@ -784,11 +787,7 @@ func (d *ReflectionDecoder) tryCustomUnmarshalField(
 	allocated *allocatedPointers,
 ) (uint, bool, error) {
 	t := result.Type()
-	kind := result.Kind()
 	named := t.PkgPath() != ""
-	if !mayImplementUnmarshalerNamed(t, kind, named) {
-		return 0, false, nil
-	}
 	// A named field from an unexported embedded struct can be set through its
 	// exported fields, but a pointer to it cannot be converted to an
 	// interface, so its unmarshaler cannot be called.
@@ -803,7 +802,7 @@ func (d *ReflectionDecoder) tryCustomUnmarshalField(
 			t,
 		)
 	}
-	if kind == reflect.Struct && !named &&
+	if !named && result.Kind() == reflect.Struct &&
 		!prepareUnnamedReceiver(result, t, allocated) {
 		return 0, false, nil
 	}
@@ -2799,6 +2798,26 @@ type sliceElemInfo struct {
 	dispatch     fieldDispatch
 }
 
+// predeclaredTypes maps the kind of each predeclared type that a database
+// value can decode into to that type. The other entries are nil.
+var predeclaredTypes = [...]reflect.Type{
+	reflect.Bool:    reflect.TypeFor[bool](),
+	reflect.Int:     reflect.TypeFor[int](),
+	reflect.Int8:    reflect.TypeFor[int8](),
+	reflect.Int16:   reflect.TypeFor[int16](),
+	reflect.Int32:   reflect.TypeFor[int32](),
+	reflect.Int64:   reflect.TypeFor[int64](),
+	reflect.Uint:    reflect.TypeFor[uint](),
+	reflect.Uint8:   reflect.TypeFor[uint8](),
+	reflect.Uint16:  reflect.TypeFor[uint16](),
+	reflect.Uint32:  reflect.TypeFor[uint32](),
+	reflect.Uint64:  reflect.TypeFor[uint64](),
+	reflect.Uintptr: reflect.TypeFor[uintptr](),
+	reflect.Float32: reflect.TypeFor[float32](),
+	reflect.Float64: reflect.TypeFor[float64](),
+	reflect.String:  reflect.TypeFor[string](),
+}
+
 var (
 	fieldsMap        sync.Map
 	sliceElemMap     sync.Map
@@ -2810,6 +2829,20 @@ var (
 	// unmarshalerPromotion.
 	unmarshalerPromotionCache sync.Map
 )
+
+// mayImplementUnmarshalerUnlessPredeclared is mayImplementUnmarshalerOfKind
+// with a first test that costs less for a predeclared type.
+func mayImplementUnmarshalerUnlessPredeclared(t reflect.Type, kind reflect.Kind) bool {
+	return !isPredeclared(t, kind) && mayImplementUnmarshalerOfKind(t, kind)
+}
+
+// isPredeclared reports whether t, a type of the given kind, is a predeclared
+// type such as uint64 or string. Such a type has no methods, so it has no
+// unmarshaler. The decode path asks this first because the comparison costs
+// less than the PkgPath call in mayImplementUnmarshaler.
+func isPredeclared(t reflect.Type, kind reflect.Kind) bool {
+	return int(kind) < len(predeclaredTypes) && predeclaredTypes[kind] == t
+}
 
 func mayImplementUnmarshaler(t reflect.Type) bool {
 	return mayImplementUnmarshalerOfKind(t, t.Kind())
