@@ -52,6 +52,16 @@ func (key *benchmarkCursorMapKey) UnmarshalMaxMindDBCursor(cursor Cursor) (Curso
 	return next, err
 }
 
+type benchmarkStructMapKey struct{ value string }
+
+func (key *benchmarkStructMapKey) UnmarshalMaxMindDB(decoder *Decoder) error {
+	value, err := decoder.ReadString()
+	if err == nil {
+		key.value = value
+	}
+	return err
+}
+
 func BenchmarkCursorCustomUnmarshal(b *testing.B) {
 	decoder := NewDecoder(NewDataDecoder([]byte{0x00, 0x07}), 0)
 	cursor := decoder.Cursor()
@@ -448,6 +458,16 @@ func BenchmarkCustomMapKeyDecoding(b *testing.B) {
 
 		b.Run(fmt.Sprintf("cursor/%d", size), func(b *testing.B) {
 			result := make(map[benchmarkCursorMapKey]bool, size)
+			b.ReportAllocs()
+			for b.Loop() {
+				if err := decoder.Decode(0, &result); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+
+		b.Run(fmt.Sprintf("struct/%d", size), func(b *testing.B) {
+			result := make(map[benchmarkStructMapKey]bool, size)
 			b.ReportAllocs()
 			for b.Loop() {
 				if err := decoder.Decode(0, &result); err != nil {

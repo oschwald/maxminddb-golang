@@ -33,10 +33,11 @@ type Result struct {
 //
 // Reflection decoding limits each operation to 32,768 declared container child
 // slots and a separate exact 2 MiB allowance for all materialized string,
-// byte-slice, and dynamic map-key payload. Maps and slices reserve their
-// children before allocation or traversal; repeated pointer targets share the
-// same limits. Decoding into any activates the limits even for a root scalar.
-// A standalone scalar decoded into a directly typed destination or a named
+// byte-slice, and dynamic map-key payload. A map key passed to a custom
+// unmarshaler also draws its full size from that allowance. Maps and slices
+// reserve their children before allocation or traversal; repeated pointer
+// targets share the same limits. Decoding into any activates the limits even
+// for a root scalar. A standalone scalar decoded into a directly typed destination or a named
 // empty-interface type is decoded without them because it cannot amplify.
 // Custom unmarshalers control and must bound their own traversal and allocation.
 // Call [Reader.Verify] before using an untrusted database with custom or

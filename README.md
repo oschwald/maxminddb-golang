@@ -113,8 +113,9 @@ Reflection decoding limits each operation to 32,768 declared container child
 slots; map keys and values each consume one slot. Maps and slices reserve their
 children before allocation or traversal. Materialized string and byte payloads
 also have an operation-wide bound: every delivered payload byte draws from a
-shared 2 MiB allowance. Materialized map keys and keys inspected by `DecodePath`
-draw their full size from the same payload allowance.
+shared 2 MiB allowance. Materialized map keys, map keys passed to a custom
+unmarshaler, and keys inspected by `DecodePath` draw their full size from the
+same payload allowance.
 
 Decoding into `any` activates these limits even when the root is a scalar. A
 standalone scalar decoded into a directly typed destination or a named
