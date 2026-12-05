@@ -129,9 +129,10 @@ or array, in reflection and in generated decoders. For example, a skipped
 `uint16` with a size of 3 bytes gives no error. Values that `DecodePath` passes
 on the way to the path, and a value whose offset is stored in a `uintptr`
 field, are skipped in the same way. Reflection decoding of the same value into
-a typed destination or `any` returns an error. The check before the allocation
-of a map or slice with 1,024 or more entries also checks every value in that
-container, including values that the decoder later skips. Custom unmarshalers
+a typed destination or `any` returns an error. So does the check before the
+allocation of a map with 512 or more entries, or of a slice with 1,024 or more
+elements. That check reads every value in the container, including values that
+the decoder later skips. Custom unmarshalers
 and low-level cursor traversal control and must bound their own work;
 `Reader.Verify` validates the complete data section and the original metadata
 graph, including unknown metadata fields, before those APIs are used with
@@ -214,8 +215,9 @@ A cursor does limit a map or array of 1,024 or more values, counting each map
 key and each map value. Before `Cursor.Map`, `MapReader.Size` or
 `SliceCursor.Size` reports the size, a check walks the contents. It returns an
 error if pointers make the walk visit more than 32,768 container values, or if
-more than 32 maps or arrays of 1,024 or more values are nested directly in each
-other, with no pointer between them, inside the checked one. A container
+more than 32 maps or arrays of 1,024 or more values are nested in each other,
+with no pointer between them, inside the checked one. A smaller map or array
+between two of them does not reset the count. A container
 reached through a pointer counts toward the 32,768-value allowance instead.
 
 ```go
