@@ -21,6 +21,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"golang.org/x/tools/go/packages"
 )
 
 func TestGenerateGoldenIsDeterministicAndCompiles(t *testing.T) {
@@ -3676,6 +3677,13 @@ func TestSameDirectoryReturnsStatErrors(t *testing.T) {
 	_, err = containsFile([]string{unreadable}, output)
 	requireStatError(t, err)
 
+	err = checkLoadedOutput(
+		io.Discard,
+		[]*packages.Package{{CompiledGoFiles: []string{unreadable}}},
+		output,
+	)
+	requireStatError(t, err)
+
 	// A later exact match wins over an earlier stat error.
 	found, err := containsFile([]string{unreadable, output}, output)
 	require.NoError(t, err)
@@ -3683,7 +3691,9 @@ func TestSameDirectoryReturnsStatErrors(t *testing.T) {
 
 	// The output file itself cannot be read.
 	loop := filepath.Join(dir, "loop.go")
-	require.NoError(t, os.Symlink("loop.go", loop))
+	if err := os.Symlink("loop.go", loop); err != nil {
+		t.Skipf("cannot create a symlink: %v", err)
+	}
 	_, err = validateOutputPath(dir, loop)
 	requireStatError(t, err)
 }
