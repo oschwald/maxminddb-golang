@@ -10,6 +10,7 @@ import (
 	"go/parser"
 	"go/token"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -20,6 +21,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"golang.org/x/tools/go/packages"
 )
 
 func TestGenerateGoldenIsDeterministicAndCompiles(t *testing.T) {
@@ -3646,4 +3648,62 @@ func testGeneratedPackageWithEnv(t *testing.T, env ...string) {
 	command.Env = append(os.Environ(), env...)
 	output, err := command.CombinedOutput()
 	require.NoError(t, err, "%s", output)
+}
+
+func TestSameDirectoryReturnsStatErrors(t *testing.T) {
+	dir := t.TempDir()
+
+	same, err := sameDirectory(dir, dir)
+	require.NoError(t, err)
+	require.True(t, same)
+
+	same, err = sameDirectory(filepath.Join(dir, "missing"), dir)
+	require.NoError(t, err)
+	require.False(t, same)
+
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows reports a file used as a directory as a missing path")
+	}
+	file := filepath.Join(dir, "file")
+	require.NoError(t, os.WriteFile(file, nil, 0o600))
+	_, err = sameDirectory(filepath.Join(file, "sub"), dir)
+	requireStatError(t, err)
+
+	_, err = validateOutputPath(dir, filepath.Join(file, "sub", "out.go"))
+	requireStatError(t, err)
+
+	unreadable := filepath.Join(file, "sub", "out.go")
+	output := filepath.Join(dir, "out.go")
+	_, err = containsFile([]string{unreadable}, output)
+	requireStatError(t, err)
+
+	err = checkLoadedOutput(
+		io.Discard,
+		[]*packages.Package{{CompiledGoFiles: []string{unreadable}}},
+		output,
+	)
+	requireStatError(t, err)
+
+	// A later exact match wins over an earlier stat error.
+	found, err := containsFile([]string{unreadable, output}, output)
+	require.NoError(t, err)
+	require.True(t, found)
+
+	// The output file itself cannot be read.
+	loop := filepath.Join(dir, "loop.go")
+	if err := os.Symlink("loop.go", loop); err != nil {
+		t.Skipf("cannot create a symlink: %v", err)
+	}
+	_, err = validateOutputPath(dir, loop)
+	requireStatError(t, err)
+}
+
+// requireStatError checks for a stat failure other than a missing path. The
+// error numbers differ between systems, so it does not name one.
+func requireStatError(t *testing.T, err error) {
+	t.Helper()
+	require.Error(t, err)
+	var pathErr *fs.PathError
+	require.ErrorAs(t, err, &pathErr)
+	require.NotErrorIs(t, err, fs.ErrNotExist)
 }
