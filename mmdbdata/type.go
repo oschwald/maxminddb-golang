@@ -50,6 +50,13 @@ type KindSet = decoder.KindSet
 // range of the same iterator starts at the first entry and ends at this
 // position, unless the iterator yields an error. After such an error, the
 // position of the decoder is not defined.
+//
+// When a range stops early and no pointer led to the map or slice, the
+// iterator skips the rest of the map or slice. The rest includes the current
+// value if the caller did not read it. The iterator has no way to report an
+// error from that skip. If the skip fails, as for a truncated map or slice,
+// the position of the decoder is also not defined. To detect such data, range
+// to the end.
 type Decoder = decoder.Decoder
 
 // Cursor identifies a value in MMDB data. Its zero value is invalid.

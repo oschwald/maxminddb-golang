@@ -251,6 +251,10 @@ func (d *Decoder) ReadUint128() (hi, lo uint64, err error) {
 //
 // When the iterator yields an error, the range ends and the position of the
 // Decoder is not defined.
+//
+// When the caller stops the range early and no pointer led to the map, the
+// iterator skips the rest of the map and cannot report an error from that
+// skip. If the skip fails, the position of the Decoder is not defined.
 func (d *Decoder) ReadMap() (iter.Seq2[[]byte, error], uint, error) {
 	size, _, err := d.decodeCtrlDataAndFollow(KindMap)
 	if err != nil {
@@ -323,6 +327,10 @@ func (d *Decoder) ReadMap() (iter.Seq2[[]byte, error], uint, error) {
 //
 // When the iterator yields an error, the range ends and the position of the
 // Decoder is not defined.
+//
+// When the caller stops the range early and no pointer led to the slice, the
+// iterator skips the rest of the slice and cannot report an error from that
+// skip. If the skip fails, the position of the Decoder is not defined.
 func (d *Decoder) ReadSlice() (iter.Seq[error], uint, error) {
 	size, _, err := d.decodeCtrlDataAndFollow(KindSlice)
 	if err != nil {
