@@ -10,6 +10,7 @@ import (
 	"go/parser"
 	"go/token"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -17,7 +18,6 @@ import (
 	"runtime/debug"
 	"strconv"
 	"strings"
-	"syscall"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -3666,15 +3666,15 @@ func TestSameDirectoryReturnsStatErrors(t *testing.T) {
 	file := filepath.Join(dir, "file")
 	require.NoError(t, os.WriteFile(file, nil, 0o600))
 	_, err = sameDirectory(filepath.Join(file, "sub"), dir)
-	require.ErrorIs(t, err, syscall.ENOTDIR)
+	requireStatError(t, err)
 
 	_, err = validateOutputPath(dir, filepath.Join(file, "sub", "out.go"))
-	require.ErrorIs(t, err, syscall.ENOTDIR)
+	requireStatError(t, err)
 
 	unreadable := filepath.Join(file, "sub", "out.go")
 	output := filepath.Join(dir, "out.go")
 	_, err = containsFile([]string{unreadable}, output)
-	require.ErrorIs(t, err, syscall.ENOTDIR)
+	requireStatError(t, err)
 
 	// A later exact match wins over an earlier stat error.
 	found, err := containsFile([]string{unreadable, output}, output)
@@ -3685,5 +3685,15 @@ func TestSameDirectoryReturnsStatErrors(t *testing.T) {
 	loop := filepath.Join(dir, "loop.go")
 	require.NoError(t, os.Symlink("loop.go", loop))
 	_, err = validateOutputPath(dir, loop)
-	require.ErrorIs(t, err, syscall.ELOOP)
+	requireStatError(t, err)
+}
+
+// requireStatError checks for a stat failure other than a missing path. The
+// error numbers differ between systems, so it does not name one.
+func requireStatError(t *testing.T, err error) {
+	t.Helper()
+	require.Error(t, err)
+	var pathErr *fs.PathError
+	require.ErrorAs(t, err, &pathErr)
+	require.NotErrorIs(t, err, fs.ErrNotExist)
 }
