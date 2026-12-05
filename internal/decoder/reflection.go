@@ -1214,7 +1214,24 @@ func validateContainerBounds(bufferLen uint, kind Kind, size, offset uint) error
 type structuralValidator struct {
 	decoder   *DataDecoder
 	remaining uint32
+	// inlineFree is true while a cursor preflight has followed no pointer since
+	// it started at its container. A pointer that led the cursor to that
+	// container does not count. While it is true, the walk visits each byte one
+	// time, so the input length already bounds that work. validateValue clears
+	// inlineFree while it walks a pointer target, so that target and the
+	// containers nested in it are charged.
+	inlineFree bool
+	// largeNesting is the count of large inline containers, below the container
+	// that the cursor opened, that enclose the current position of the walk.
+	largeNesting uint8
 }
+
+// maxLargeInlineNesting is how deep a cursor preflight lets large inline
+// containers nest below the container that the cursor opened. A large
+// container has containerPreflightValueCount or more values. A caller that
+// opens one runs a new preflight over bytes that the outer preflight already
+// walked, so this limit keeps the repeated walks to 33 times the input.
+const maxLargeInlineNesting = 32
 
 func newStructuralValidator(d *DataDecoder) structuralValidator {
 	return structuralValidator{
@@ -1265,8 +1282,17 @@ func (v *structuralValidator) validateContainerContents(
 	if err := validateContainerBounds(bufferLen, kind, size, offset); err != nil {
 		return 0, err
 	}
-	if err := v.reserveContainer(kind, size); err != nil {
-		return 0, err
+	large := false
+	if !v.inlineFree {
+		if err := v.reserveContainer(kind, size); err != nil {
+			return 0, err
+		}
+	} else if depth > 0 && containerCost(kind, size) >= containerPreflightValueCount {
+		if v.largeNesting == maxLargeInlineNesting {
+			return 0, errDecodedRecordTooLarge
+		}
+		v.largeNesting++
+		large = true
 	}
 	for range size {
 		if kind == KindMap {
@@ -1327,6 +1353,9 @@ func (v *structuralValidator) validateContainerContents(
 			return 0, err
 		}
 	}
+	if large {
+		v.largeNesting--
+	}
 	return offset, nil
 }
 
@@ -1360,7 +1389,10 @@ func (v *structuralValidator) validateValue(
 				pointer,
 			)
 		}
+		inlineFree := v.inlineFree
+		v.inlineFree = false
 		_, err = v.validateValue(pointer, depth+1, requireString)
+		v.inlineFree = inlineFree
 		return nextOffset, err
 	}
 

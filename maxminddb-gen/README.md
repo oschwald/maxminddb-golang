@@ -153,7 +153,15 @@ Generated code rejects duplicate recognized map keys and enforces each declared
 `maxsize` constraint, but schema authors must place constraints on fields that
 could otherwise amplify work. Unknown keys are skipped without following
 pointer targets. Handwritten implementations must also share an aggregate
-budget across nested calls when they traverse untrusted data. Calling
+budget across nested calls when they traverse untrusted data. A cursor does
+check a map or array of 1,024 or more values, counting each map key and each
+map value, before it reports the size for allocation. The check walks the
+contents. Each check has an allowance of 32,768 container values for the work
+that pointers add, and returns an error if the walk goes over it. It also
+returns an error if more than 32 maps or arrays of 1,024 or more values are
+nested directly in each other, with no pointer between them, inside the checked
+map or array. A container reached through a pointer counts toward the 32,768
+allowance instead. Calling
 `Reader.Verify` before decoding provides a complete-database validation
 boundary for untrusted database files.
 

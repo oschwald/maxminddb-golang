@@ -55,3 +55,19 @@ func TestPointerFanOutViaStructuralValidationIsRejected(t *testing.T) {
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "maximum decoded record size")
 }
+
+// The cursor preflight does not charge inline containers. The reflection
+// preflight must still charge them before it allocates the destination.
+func TestReflectionPreflightChargesInlineContainers(t *testing.T) {
+	var entries map[string][]uint16
+	d := New(cursorContainerOf(KindMap, 600, uint16Array(60)))
+	err := d.Decode(0, &entries)
+	require.ErrorIs(t, err, errDecodedRecordTooLarge)
+	require.Nil(t, entries)
+
+	var values [][]uint16
+	d = New(cursorContainerOf(KindSlice, 1200, uint16Array(60)))
+	err = d.Decode(0, &values)
+	require.ErrorIs(t, err, errDecodedRecordTooLarge)
+	require.Nil(t, values)
+}

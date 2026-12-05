@@ -1136,13 +1136,19 @@ func (c Cursor) unexpectedKinds(expected KindSet, actual Kind) error {
 
 func validateCursorContainerSize(d *DataDecoder, kind Kind, size, offset uint) error {
 	// Ordinary containers receive cheap size and bounds checks here, then full
-	// validation while they are traversed. Large containers use reflection's
-	// complete structural preflight before allocation.
+	// validation while they are traversed. Large containers receive a complete
+	// structural preflight before allocation. Unlike reflection's preflight, it
+	// charges only the containers that it reaches through a pointer, because
+	// only pointers can make the walk longer than the input. A caller that opens
+	// nested large containers repeats the walk of the inline bytes at each level,
+	// so the preflight accepts at most maxLargeInlineNesting such levels.
 	if cursorContainerSizeIsCheap(kind, size, offset, uint(len(d.buffer))) {
 		return nil
 	}
-	validator := ReflectionDecoder{DataDecoder: *d}
-	return validator.validateContainerSize(kind, size, offset, 0)
+	validator := newStructuralValidator(d)
+	validator.inlineFree = true
+	_, err := validator.validateContainerContents(kind, size, offset, 0)
+	return err
 }
 
 func cursorContainerSizeIsCheap(kind Kind, size, offset, bufferLen uint) bool {
