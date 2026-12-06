@@ -200,11 +200,11 @@
   (decoder.Kind) into type uint16". The `Value` field of the
   `UnmarshalTypeError` changes in the same way. This also changes the errors
   of `maxminddb-gen` decoders.
-- A map past the depth limit of 512 now returns the depth error before the
-  decoder calls the custom unmarshaler of a key with a string kind. Before,
-  the decoder called the unmarshaler first, so the unmarshaler ran and its
-  error could replace the depth error. A key of any other kind already got
-  the depth error first.
+- A map past the depth limit of 512 no longer calls the custom unmarshaler of
+  a key with a string kind. A key that is valid and within the payload
+  allowance now gets the depth error. Before, the decoder called the
+  unmarshaler first, so the unmarshaler ran and its error could replace the
+  depth error. A key of any other kind already got the depth error first.
 
 ## 2.9.1 - 2026-11-15
 
