@@ -1719,8 +1719,9 @@ func (d *ReflectionDecoder) decodeMap(
 			}
 			if err != nil {
 				// A slice keeps the element that failed with this error,
-				// so a map keeps the entry. An entry that the caller put
-				// in the map stays as it is.
+				// so a map keeps the entry. An entry that the map already
+				// has stays as it is, whether the caller or an earlier
+				// repeat of the key put it there.
 				if keepsAllocatedPointers(err) && !result.MapIndex(keyValue.Value).IsValid() {
 					result.SetMapIndex(keyValue.Value, elemValue.Value)
 				}

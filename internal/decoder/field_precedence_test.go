@@ -894,6 +894,24 @@ func TestUnexportedEmbeddedPointerKeepsPointersAbove(t *testing.T) {
 		require.Equal(t, "saved", existing.First)
 	})
 
+	t.Run("custom unmarshaler keeps its pointer", func(t *testing.T) {
+		var inStruct struct {
+			Outer *failingEmbeddedPointerUnmarshaler `maxminddb:"outer"`
+		}
+		d := New(nested)
+		require.Error(t, d.Decode(0, &inStruct))
+		require.NotNil(t, inStruct.Outer)
+		require.True(t, inStruct.Outer.Called)
+
+		var inMapValue struct {
+			Outer map[string]*failingEmbeddedPointerUnmarshaler `maxminddb:"outer"`
+		}
+		d = New(inMap)
+		require.Error(t, d.Decode(0, &inMapValue))
+		require.NotNil(t, inMapValue.Outer["k"])
+		require.True(t, inMapValue.Outer["k"].Called)
+	})
+
 	t.Run("slice of pointers", func(t *testing.T) {
 		var got struct {
 			Outer []*Parent `maxminddb:"outer"`
@@ -919,4 +937,16 @@ func TestUnexportedEmbeddedPointerKeepsPointersAbove(t *testing.T) {
 		require.NotNil(t, got.Mid)
 		require.NotNil(t, got.Child)
 	})
+}
+
+// failingEmbeddedPointerUnmarshaler records the call and returns the error
+// for an unsettable embedded pointer, as a reflective decode inside an
+// unmarshaler can.
+type failingEmbeddedPointerUnmarshaler struct {
+	Called bool
+}
+
+func (u *failingEmbeddedPointerUnmarshaler) UnmarshalMaxMindDB(*Decoder) error {
+	u.Called = true
+	return unsettableEmbeddedPointerError(reflect.TypeFor[failingEmbeddedPointerUnmarshaler]())
 }
