@@ -741,9 +741,21 @@ func (d *ReflectionDecoder) decodeValueImpl(
 	// implement one of the interfaces. Struct decoding passes
 	// checkUnmarshaler=false when the per-field precomputation established the
 	// destination cannot match, avoiding reflective type assertions entirely.
-	if checkUnmarshaler && result.CanAddr() &&
-		mayImplementUnmarshalerUnlessPredeclared(result.Type(), result.Kind()) {
-		next, handled, err := d.tryCustomUnmarshalField(offset, result.Value, &allocated)
+	var resultType reflect.Type
+	named := false
+	check := checkUnmarshaler && result.CanAddr()
+	if check {
+		resultType = result.Type()
+		check = !hasNoUnmarshaler(resultType, result.Kind())
+	}
+	if check {
+		named = resultType.PkgPath() != ""
+		check = mayImplementUnmarshalerNamed(resultType, result.Kind(), named)
+	}
+	if check {
+		next, handled, err := d.tryCustomUnmarshalField(
+			offset, result.Value, resultType, named, &allocated,
+		)
 		if handled {
 			if err != nil {
 				allocated.rollback()
@@ -776,18 +788,17 @@ func (d *ReflectionDecoder) decodeValueImpl(
 }
 
 // tryCustomUnmarshalField is tryCustomUnmarshal for the addressable value
-// result. The caller first checks with
-// mayImplementUnmarshalerUnlessPredeclared that the type of result might
-// implement an unmarshaler. It first
-// prepares an unnamed struct with prepareUnnamedReceiver, and it reports
-// handled as false when the struct must be decoded by its fields.
+// result of type t. named tells whether t is a named type. The caller passes
+// only a type for which mayImplementUnmarshalerNamed returns true. The
+// function prepares an unnamed struct with prepareUnnamedReceiver, and it
+// reports handled as false when the struct must be decoded by its fields.
 func (d *ReflectionDecoder) tryCustomUnmarshalField(
 	offset uint,
 	result reflect.Value,
+	t reflect.Type,
+	named bool,
 	allocated *allocatedPointers,
 ) (uint, bool, error) {
-	t := result.Type()
-	named := t.PkgPath() != ""
 	// A named field from an unexported embedded struct can be set through its
 	// exported fields, but a pointer to it cannot be converted to an
 	// interface, so its unmarshaler cannot be called.
@@ -2798,8 +2809,9 @@ type sliceElemInfo struct {
 	dispatch     fieldDispatch
 }
 
-// predeclaredTypes maps the kind of each predeclared type that a database
-// value can decode into to that type. The other entries are nil.
+// predeclaredTypes maps the kind of each predeclared boolean, numeric and
+// string type that a database value can decode into to that type. The other
+// entries are nil.
 var predeclaredTypes = [...]reflect.Type{
 	reflect.Bool:    reflect.TypeFor[bool](),
 	reflect.Int:     reflect.TypeFor[int](),
@@ -2830,18 +2842,19 @@ var (
 	unmarshalerPromotionCache sync.Map
 )
 
-// mayImplementUnmarshalerUnlessPredeclared is mayImplementUnmarshalerOfKind
-// with a first test that costs less for a predeclared type.
-func mayImplementUnmarshalerUnlessPredeclared(t reflect.Type, kind reflect.Kind) bool {
-	return !isPredeclared(t, kind) && mayImplementUnmarshalerOfKind(t, kind)
+// hasNoUnmarshaler reports whether t, a type of the given kind, is an
+// interface type or one of the types in predeclaredTypes. Neither can have an
+// unmarshaler. The decode path asks this first because the test costs less
+// than the PkgPath call that mayImplementUnmarshalerNamed needs. A false
+// result does not mean that t has an unmarshaler.
+func hasNoUnmarshaler(t reflect.Type, kind reflect.Kind) bool {
+	return kind == reflect.Interface || isPredeclared(t, kind)
 }
 
-// isPredeclared reports whether t, a type of the given kind, is a predeclared
-// type such as uint64 or string. Such a type has no methods, so it has no
-// unmarshaler. The decode path asks this first because the comparison costs
-// less than the PkgPath call in mayImplementUnmarshaler.
+// isPredeclared reports whether t, a type of the given kind, is one of the
+// types in predeclaredTypes, such as uint64 or string.
 func isPredeclared(t reflect.Type, kind reflect.Kind) bool {
-	return int(kind) < len(predeclaredTypes) && predeclaredTypes[kind] == t
+	return kind < reflect.Kind(len(predeclaredTypes)) && predeclaredTypes[kind] == t
 }
 
 func mayImplementUnmarshaler(t reflect.Type) bool {

@@ -1379,8 +1379,9 @@ func TestPredeclaredTypes(t *testing.T) {
 	type named uint64
 	namedType := reflect.TypeFor[named]()
 	require.False(t, isPredeclared(namedType, namedType.Kind()))
-	sliceType := reflect.TypeFor[[]byte]()
 	require.False(t, isPredeclared(sliceType, sliceType.Kind()))
+	require.False(t, hasNoUnmarshaler(namedType, namedType.Kind()))
+	require.True(t, hasNoUnmarshaler(reflect.TypeFor[any](), reflect.Interface))
 	// UnsafePointer is past the end of the table.
 	require.False(t, isPredeclared(reflect.TypeFor[unsafe.Pointer](), reflect.UnsafePointer))
 }
