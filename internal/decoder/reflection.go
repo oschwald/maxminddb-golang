@@ -744,7 +744,7 @@ func (d *ReflectionDecoder) decodeValueImpl(
 	if checkUnmarshaler && result.CanAddr() {
 		next, handled, err := d.tryCustomUnmarshalField(offset, result.Value, &allocated)
 		if handled {
-			if err != nil {
+			if err != nil && !keepsAllocatedPointers(err) {
 				allocated.rollback()
 			}
 			return next, err
@@ -1719,8 +1719,9 @@ func (d *ReflectionDecoder) decodeMap(
 			}
 			if err != nil {
 				// A slice keeps the element that failed with this error,
-				// so a map keeps the entry.
-				if keepsAllocatedPointers(err) {
+				// so a map keeps the entry. An entry that the caller put
+				// in the map stays as it is.
+				if keepsAllocatedPointers(err) && !result.MapIndex(keyValue.Value).IsValid() {
 					result.SetMapIndex(keyValue.Value, elemValue.Value)
 				}
 				// Report the database key. Only a plain string key is sure
@@ -2171,16 +2172,6 @@ type embeddedPointerError struct {
 
 func (e embeddedPointerError) Error() string {
 	return fmt.Sprintf("cannot set embedded pointer to unexported struct type %s", e.structType)
-}
-
-// keepsAllocatedPointers reports whether a failed decode keeps the pointers
-// that it allocated. It does so for the error for a nil embedded pointer to
-// an unexported struct. Every pointer above that pointer stays set, embedded
-// or not. encoding/json/v2 does the same for an embedded field with no name
-// tag. Here the rule also covers an embedded field with a name tag.
-func keepsAllocatedPointers(err error) bool {
-	var target embeddedPointerError
-	return errors.As(err, &target)
 }
 
 func (d *ReflectionDecoder) skipStructFieldValue(offset uint) (uint, error) {
@@ -4096,4 +4087,14 @@ func (d *ReflectionDecoder) tryFastDecodeUnbudgetedBytes(
 	}
 	result.SetBytes(value)
 	return true
+}
+
+// keepsAllocatedPointers reports whether a failed decode keeps the pointers
+// that it allocated. It does so for the error for a nil embedded pointer to
+// an unexported struct. Every pointer above that pointer stays set, embedded
+// or not. encoding/json/v2 does the same for an embedded field with no name
+// tag. Here the rule also covers an embedded field with a name tag.
+func keepsAllocatedPointers(err error) bool {
+	var target embeddedPointerError
+	return errors.As(err, &target)
 }

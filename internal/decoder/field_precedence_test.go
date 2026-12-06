@@ -879,7 +879,19 @@ func TestUnexportedEmbeddedPointerKeepsPointersAbove(t *testing.T) {
 		require.EqualError(t, d.Decode(0, &got), wantMapErr)
 		require.NotNil(t, got.Outer)
 		require.Contains(t, *got.Outer, "k")
+		require.NotNil(t, (*got.Outer)["k"])
 		require.Equal(t, "a", (*got.Outer)["k"].First)
+	})
+
+	t.Run("existing map entry stays", func(t *testing.T) {
+		existing := &Parent{First: "saved"}
+		got := struct {
+			Outer map[string]*Parent `maxminddb:"outer"`
+		}{Outer: map[string]*Parent{"k": existing}}
+		d := New(inMap)
+		require.EqualError(t, d.Decode(0, &got), wantMapErr)
+		require.Same(t, existing, got.Outer["k"])
+		require.Equal(t, "saved", existing.First)
 	})
 
 	t.Run("slice of pointers", func(t *testing.T) {
@@ -890,12 +902,13 @@ func TestUnexportedEmbeddedPointerKeepsPointersAbove(t *testing.T) {
 		d := New(append([]byte{0xe1, 0x45, 'o', 'u', 't', 'e', 'r', 0x01, 0x04}, nested[7:]...))
 		require.Error(t, d.Decode(0, &got))
 		require.Len(t, got.Outer, 1)
+		require.NotNil(t, got.Outer[0])
 		require.Equal(t, "a", got.Outer[0].First)
 	})
 
 	t.Run("embedded pointer above a named field", func(t *testing.T) {
 		type Mid struct {
-			Child UnexportedEmbeddedPointerParent `maxminddb:"child"`
+			Child *UnexportedEmbeddedPointerParent `maxminddb:"child"`
 		}
 		var got struct {
 			*Mid
@@ -904,5 +917,6 @@ func TestUnexportedEmbeddedPointerKeepsPointersAbove(t *testing.T) {
 		d := New([]byte{0xe1, 0x45, 'c', 'h', 'i', 'l', 'd', 0xe1, 0x41, 's', 0x41, 'x'})
 		require.Error(t, d.Decode(0, &got))
 		require.NotNil(t, got.Mid)
+		require.NotNil(t, got.Child)
 	})
 }
