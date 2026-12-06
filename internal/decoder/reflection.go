@@ -1721,8 +1721,10 @@ func (d *ReflectionDecoder) decodeMap(
 				// A slice keeps the element that failed with this error,
 				// so a map keeps the entry. An entry that the map already
 				// has stays as it is, whether the caller or an earlier
-				// repeat of the key put it there.
-				if keepsAllocatedPointers(err) && !result.MapIndex(keyValue.Value).IsValid() {
+				// repeat of the key put it there. A lookup of a key that
+				// cannot be hashed panics, so such a key gets no entry.
+				if keepsAllocatedPointers(err) && keyValue.Comparable() &&
+					!result.MapIndex(keyValue.Value).IsValid() {
 					result.SetMapIndex(keyValue.Value, elemValue.Value)
 				}
 				// Report the database key. Only a plain string key is sure

@@ -894,6 +894,29 @@ func TestUnexportedEmbeddedPointerKeepsPointersAbove(t *testing.T) {
 		require.Equal(t, "saved", existing.First)
 	})
 
+	t.Run("key that cannot be hashed gets no entry", func(t *testing.T) {
+		var got struct {
+			Outer map[unhashableMapKey]*Parent `maxminddb:"outer"`
+		}
+		d := New(inMap)
+		require.EqualError(t, d.Decode(0, &got), wantMapErr)
+		require.Empty(t, got.Outer)
+	})
+
+	t.Run("other value error adds no entry", func(t *testing.T) {
+		// {a: {first: "a"}, b: "x"}
+		data := []byte{
+			0xe2, 0x41, 'a', 0xe1, 0x45, 'f', 'i', 'r', 's', 't', 0x41, 'a',
+			0x41, 'b', 0x41, 'x',
+		}
+		var got map[string]*Parent
+		d := New(data)
+		var typeErr mmdberrors.UnmarshalTypeError
+		require.ErrorAs(t, d.Decode(0, &got), &typeErr)
+		require.Contains(t, got, "a")
+		require.NotContains(t, got, "b")
+	})
+
 	t.Run("custom unmarshaler keeps its pointer", func(t *testing.T) {
 		var inStruct struct {
 			Outer *failingEmbeddedPointerUnmarshaler `maxminddb:"outer"`
@@ -951,4 +974,16 @@ func (u *failingEmbeddedPointerUnmarshaler) UnmarshalMaxMindDB(*Decoder) error {
 	var parent UnexportedEmbeddedPointerParent
 	d := New([]byte{0xe1, 0x41, 's', 0x41, 'x'})
 	return d.Decode(0, &parent)
+}
+
+// unhashableMapKey is a map key that its unmarshaler fills with a slice. Go
+// accepts the type as a key, but a lookup of such a value panics.
+type unhashableMapKey struct {
+	Value any
+}
+
+func (key *unhashableMapKey) UnmarshalMaxMindDB(d *Decoder) error {
+	_, err := d.ReadString()
+	key.Value = []int{1}
+	return err
 }

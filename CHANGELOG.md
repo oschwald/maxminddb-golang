@@ -174,8 +174,8 @@
   resets the pointer to nil. An exception is the error for a nil embedded
   pointer to an unexported struct. As in `encoding/json/v2`, every pointer
   that the decoder allocated above it stays set, embedded or not. A map also
-  gets the entry that failed, unless the map already has an entry for that
-  key.
+  gets the entry whose value failed, unless the map already has an entry for
+  that key.
 - Reflection decoding now rejects a database pointer at depth 512 for a
   `string` field with a `maxsize` tag, as it does for a `string` field
   without the tag.
