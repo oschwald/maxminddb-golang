@@ -1376,6 +1376,27 @@ func TestPredeclaredTypes(t *testing.T) {
 		require.True(t, isPredeclared(typ, typ.Kind()))
 	}
 
+	// A missing entry costs speed only, so no other test fails for it.
+	for _, typ := range []reflect.Type{
+		reflect.TypeFor[bool](),
+		reflect.TypeFor[int](),
+		reflect.TypeFor[int8](),
+		reflect.TypeFor[int16](),
+		reflect.TypeFor[int32](),
+		reflect.TypeFor[int64](),
+		reflect.TypeFor[uint](),
+		reflect.TypeFor[uint8](),
+		reflect.TypeFor[uint16](),
+		reflect.TypeFor[uint32](),
+		reflect.TypeFor[uint64](),
+		reflect.TypeFor[uintptr](),
+		reflect.TypeFor[float32](),
+		reflect.TypeFor[float64](),
+		reflect.TypeFor[string](),
+	} {
+		require.True(t, hasNoUnmarshaler(typ, typ.Kind()), typ.String())
+	}
+
 	type named uint64
 	namedType := reflect.TypeFor[named]()
 	require.False(t, isPredeclared(namedType, namedType.Kind()))

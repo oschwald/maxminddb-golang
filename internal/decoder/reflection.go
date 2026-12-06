@@ -2845,11 +2845,11 @@ var (
 // hasNoUnmarshaler reports whether t, a type of the given kind, is an
 // interface type or one of the types in predeclaredTypes. The decoder looks
 // for an unmarshaler on a pointer to the destination, and a pointer to either
-// has no methods. An interface type can itself implement an unmarshaler
-// interface, so do not use this to ask about t and not about a pointer to t.
-// The decode path asks this first because the test costs less than the
-// PkgPath call that mayImplementUnmarshalerNamed needs. A false result does
-// not mean that t has an unmarshaler.
+// has no methods. The result holds only for a pointer to t: an interface type
+// can itself implement an unmarshaler interface. The decode path asks this
+// first because the test costs less than the PkgPath call that
+// mayImplementUnmarshalerNamed needs. A false result does not mean that t has
+// an unmarshaler.
 func hasNoUnmarshaler(t reflect.Type, kind reflect.Kind) bool {
 	return kind == reflect.Interface || isPredeclared(t, kind)
 }
@@ -2865,7 +2865,7 @@ func mayImplementUnmarshaler(t reflect.Type) bool {
 }
 
 // mayImplementUnmarshalerOfKind is mayImplementUnmarshaler for a caller that
-// already has t.Kind(). The decode path uses it to avoid a Kind call.
+// already has t.Kind().
 func mayImplementUnmarshalerOfKind(t reflect.Type, kind reflect.Kind) bool {
 	return mayImplementUnmarshalerNamed(t, kind, t.PkgPath() != "")
 }
