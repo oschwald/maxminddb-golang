@@ -1365,3 +1365,44 @@ func TestRejectRepeatedMetadataKeys(t *testing.T) {
 	})
 	require.Zero(t, allocs)
 }
+
+func TestPredeclaredTypes(t *testing.T) {
+	for kind, typ := range predeclaredTypes {
+		if typ == nil {
+			continue
+		}
+		require.Equal(t, reflect.Kind(kind), typ.Kind())
+		require.Empty(t, typ.PkgPath())
+		require.True(t, isPredeclared(typ, typ.Kind()))
+	}
+
+	// A missing entry costs speed only, so no other test fails for it.
+	for _, typ := range []reflect.Type{
+		reflect.TypeFor[bool](),
+		reflect.TypeFor[int](),
+		reflect.TypeFor[int8](),
+		reflect.TypeFor[int16](),
+		reflect.TypeFor[int32](),
+		reflect.TypeFor[int64](),
+		reflect.TypeFor[uint](),
+		reflect.TypeFor[uint8](),
+		reflect.TypeFor[uint16](),
+		reflect.TypeFor[uint32](),
+		reflect.TypeFor[uint64](),
+		reflect.TypeFor[uintptr](),
+		reflect.TypeFor[float32](),
+		reflect.TypeFor[float64](),
+		reflect.TypeFor[string](),
+	} {
+		require.True(t, hasNoUnmarshaler(typ, typ.Kind()), typ.String())
+	}
+
+	type named uint64
+	namedType := reflect.TypeFor[named]()
+	require.False(t, isPredeclared(namedType, namedType.Kind()))
+	require.False(t, isPredeclared(sliceType, sliceType.Kind()))
+	require.False(t, hasNoUnmarshaler(namedType, namedType.Kind()))
+	require.True(t, hasNoUnmarshaler(reflect.TypeFor[any](), reflect.Interface))
+	// UnsafePointer is past the end of the table.
+	require.False(t, isPredeclared(reflect.TypeFor[unsafe.Pointer](), reflect.UnsafePointer))
+}
