@@ -198,7 +198,7 @@ func (d *ReflectionDecoder) rejectRepeatedKeys(
 			return err
 		}
 		// Keys can share bytes through pointers. The budget bounds the bytes
-		// that the sort compares.
+		// that the check compares.
 		err = d.reserveExactPayload(uint(len(key)))
 		if err != nil {
 			return err
@@ -214,6 +214,12 @@ func (d *ReflectionDecoder) rejectRepeatedKeys(
 		if err != nil {
 			return err
 		}
+	}
+	// MaxMind writers store the keys of a map in sorted order, and keys
+	// in ascending order have no repeat. Open runs this check every time,
+	// so do not sort such keys.
+	if strictlyAscending(keys) {
+		return nil
 	}
 	// Sort so that the check is not quadratic for a large hostile map.
 	slices.SortFunc(keys, bytes.Compare)
@@ -239,6 +245,17 @@ func (d *ReflectionDecoder) rejectRepeatedDescriptionKeys(offset uint, decodedLe
 		return nil
 	}
 	return d.rejectRepeatedKeys(offset, "metadata description", -1)
+}
+
+// strictlyAscending reports whether each key is greater than the key
+// before it.
+func strictlyAscending(keys [][]byte) bool {
+	for i := 1; i < len(keys); i++ {
+		if bytes.Compare(keys[i-1], keys[i]) >= 0 {
+			return false
+		}
+	}
+	return true
 }
 
 func newRepeatedKeyError(key []byte, mapName string) error {

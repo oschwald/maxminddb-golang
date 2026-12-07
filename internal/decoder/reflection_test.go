@@ -1253,17 +1253,19 @@ func TestStructDecodeAllKeyLengthsAndPointerSlices(t *testing.T) {
 }
 
 func TestRejectRepeatedMetadataKeys(t *testing.T) {
-	// The maps have more keys than the on-stack key array holds.
+	// A map of keyCount keys has more keys than the on-stack key array
+	// holds.
 	const keyCount = 40
-	makeMap := func(lastKey string) []byte {
-		buf := mapHeader(keyCount)
-		for i := range keyCount - 1 {
+	makeMapOf := func(count int, lastKey string) []byte {
+		buf := mapHeader(count)
+		for i := range count - 1 {
 			buf = append(buf, encodedString(fmt.Sprintf("key%d", i))...)
 			buf = append(buf, 0xa0)
 		}
 		buf = append(buf, encodedString(lastKey)...)
 		return append(buf, 0xa0)
 	}
+	makeMap := func(lastKey string) []byte { return makeMapOf(keyCount, lastKey) }
 	withDescription := func(descriptions ...[]byte) []byte {
 		buf := mapHeader(len(descriptions))
 		for _, description := range descriptions {
@@ -1300,6 +1302,31 @@ func TestRejectRepeatedMetadataKeys(t *testing.T) {
 		wantErr        string
 	}{
 		{name: "distinct keys", buffer: makeMap("last")},
+		// Keys in ascending order skip the sort.
+		{name: "few distinct keys", buffer: makeMapOf(9, "last")},
+		// "aaa" is out of order after "key7", so the check sorts the keys.
+		{name: "distinct keys out of order", buffer: makeMapOf(9, "aaa")},
+		{
+			name:    "one of few keys repeated",
+			buffer:  makeMapOf(9, "key3"),
+			wantErr: `repeated key "key3" in the metadata map`,
+		},
+		{
+			name:    "last two keys equal",
+			buffer:  makeMapOf(9, "key7"),
+			wantErr: `repeated key "key7" in the metadata map`,
+		},
+		{
+			// The error names the lowest repeated key, not the first
+			// repeat in the map.
+			name: "two repeated keys",
+			buffer: slices.Concat(
+				mapHeader(4),
+				encodedString("b"), []byte{0xa0}, encodedString("b"), []byte{0xa0},
+				encodedString("a"), []byte{0xa0}, encodedString("a"), []byte{0xa0},
+			),
+			wantErr: `repeated key "a" in the metadata map`,
+		},
 		{
 			name:    "repeated key",
 			buffer:  makeMap("key3"),
