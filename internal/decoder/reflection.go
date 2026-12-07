@@ -1707,7 +1707,7 @@ func (d *ReflectionDecoder) decodeMap(
 				}
 			}
 			if err != nil {
-				return 0, mmdberrors.PrependPath(err, string(rawKey))
+				return 0, prependMapKey(err, rawKey)
 			}
 		}
 
@@ -1731,9 +1731,9 @@ func (d *ReflectionDecoder) decodeMap(
 				// Report the database key. Only a plain string key is sure
 				// to hold the same text.
 				if plainStringKey {
-					return 0, mmdberrors.PrependPath(err, keyValue.String())
+					return 0, prependMapKey(err, keyValue.String())
 				}
-				return 0, mmdberrors.PrependPath(err, string(rawKey))
+				return 0, prependMapKey(err, rawKey)
 			}
 		}
 
@@ -1855,6 +1855,13 @@ func pointerKeyTargetUnmarshals(keyType reflect.Type) bool {
 // keyExceedsPayload reports whether a map key is over the payload allowance.
 func (d *ReflectionDecoder) keyExceedsPayload(rawKey []byte) bool {
 	return d.budgetRemaining != 0 && uint(len(rawKey)) > uint(d.payloadRemaining)
+}
+
+// prependMapKey adds a map key to the path of err. The path holds a copy of
+// the key, and the payload allowance does not cover that copy for every key
+// type, so the path holds a long key in its short form.
+func prependMapKey[K string | []byte](err error, key K) error {
+	return mmdberrors.PrependPath(err, mmdberrors.ShortenText(key))
 }
 
 func (d *ReflectionDecoder) decodeSlice(

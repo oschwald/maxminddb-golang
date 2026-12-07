@@ -202,6 +202,13 @@
   (decoder.Kind) into type uint16". The `Value` field of the
   `UnmarshalTypeError` changes in the same way. This also changes the errors
   of `maxminddb-gen` decoders.
+- In reflection decoding into a Go map, an error for a map key or for a value
+  in the map now shortens a database key of more than 1,024 bytes in its
+  path. The path holds the start of the key and its length. The start is at
+  most 64 bytes. For a key of valid UTF-8, it ends at a character boundary.
+  Before, the path held the whole key, which could be more than 2 MiB for a
+  key that the payload allowance does not cover. A `maxminddb-gen` decoder
+  adds no path. It still puts the whole key in its error message.
 - An `UnmarshalTypeError` for a string or a byte slice of more than 1,024
   bytes now holds the start of the value and its length, in its message and
   in its `Value` field. Before, it held the whole value. This includes a
