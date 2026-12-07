@@ -58,6 +58,8 @@
   now also includes a map key that a custom unmarshaler decodes into a
   pointer key type, such as `map[*Key]V`. A map with more than 2 MiB of such
   keys returns the "exceeded maximum decoded record size" error.
+  The limit does not include a `uintptr` or `*uintptr` key, which stores the
+  offset of the database key and copies no key bytes.
 - Decoding now returns an error when a record has a key for an embedded
   pointer to an unexported struct, or for one of its fields, and that pointer
   is nil. Reflection cannot set such a pointer. Before, the decoder dropped
@@ -200,6 +202,12 @@
   (decoder.Kind) into type uint16". The `Value` field of the
   `UnmarshalTypeError` changes in the same way. This also changes the errors
   of `maxminddb-gen` decoders.
+- An `UnmarshalTypeError` for a string or a byte slice of more than 1,024
+  bytes now holds the start of the value and its length, in its message and
+  in its `Value` field. Before, it held the whole value. This includes a
+  value of a named string or byte slice type, and an error from
+  `mmdbdata.NewUnmarshalTypeError`. A value that implements
+  `fmt.Formatter`, `error` or `fmt.Stringer` stays whole.
 - A map past the depth limit of 512 no longer calls the custom unmarshaler of
   a key with a string kind. A key that is valid and within the payload
   allowance now gets the depth error. Before, the decoder called the

@@ -1,8 +1,10 @@
 package mmdbdata
 
 import (
+	"bytes"
 	"fmt"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -63,6 +65,28 @@ func TestNewUnmarshalTypeError(t *testing.T) {
 	var typeError mmdberrors.UnmarshalTypeError
 	require.ErrorAs(t, err, &typeError)
 	require.Equal(t, reflect.TypeFor[uint8](), typeError.Type)
+}
+
+func TestNewUnmarshalTypeErrorShortensNamedBytes(t *testing.T) {
+	type rawValue []byte
+	// The first 64 bytes differ from the rest.
+	value := append(make(rawValue, 64), bytes.Repeat([]byte{9}, 961)...)
+	err := NewUnmarshalTypeError[int](value)
+	want := "maxminddb: cannot unmarshal [" +
+		strings.TrimSuffix(strings.Repeat("0 ", 64), " ") +
+		"]...(1025 bytes) (mmdbdata.rawValue) into type int"
+	require.EqualError(t, err, want)
+}
+
+type maskedString string
+
+func (maskedString) String() string { return "[masked]" }
+
+func TestNewUnmarshalTypeErrorKeepsCustomString(t *testing.T) {
+	err := NewUnmarshalTypeError[int](maskedString(strings.Repeat("a", 1025)))
+	require.EqualError(
+		t, err, "maxminddb: cannot unmarshal [masked] (mmdbdata.maskedString) into type int",
+	)
 }
 
 func TestNewInvalidDatabaseError(t *testing.T) {
