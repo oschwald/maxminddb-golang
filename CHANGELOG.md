@@ -171,9 +171,8 @@
   the decoder stored the offset and then returned the error.
 - A failed decode of a field in an embedded pointer struct no longer leaves
   the embedded pointer that the decoder allocated for that field. The decoder
-  resets the pointer to nil. An exception is the error for a nil embedded
-  pointer to an unexported struct. As in `encoding/json/v2`, the exported
-  pointers above it stay set.
+  resets the pointer to nil. This includes the error for a nil embedded
+  pointer to an unexported struct.
 - Reflection decoding now rejects a database pointer at depth 512 for a
   `string` field with a `maxsize` tag, as it does for a `string` field
   without the tag.

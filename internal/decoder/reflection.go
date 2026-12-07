@@ -2105,7 +2105,7 @@ func (d *ReflectionDecoder) decodeStructWithFields(
 		}
 		if err != nil {
 			// Reset an embedded pointer that this field allocated.
-			if newEmbedded.IsValid() && !keepsEmbeddedPointers(err) {
+			if newEmbedded.IsValid() {
 				newEmbedded.SetZero()
 			}
 			return 0, mmdberrors.PrependPath(err, string(key))
@@ -2143,8 +2143,7 @@ func (d *ReflectionDecoder) resolveEmbeddedStructField(
 	if !fieldValue.IsValid() {
 		// The only pointer that fieldByIndexAlloc cannot allocate is an
 		// embedded pointer to an unexported struct. It is the first nil pointer
-		// that remains on the path. The caller keeps the exported pointers
-		// that fieldByIndexAlloc allocated above it. See keepsEmbeddedPointers.
+		// that remains on the path.
 		pointer := embedded.Value
 		for _, i := range fieldInfo.index {
 			if pointer.Kind() == reflect.Pointer {
@@ -2155,35 +2154,21 @@ func (d *ReflectionDecoder) resolveEmbeddedStructField(
 			}
 			pointer = pointer.Field(i)
 		}
-		return addressableValue{}, reflect.Value{}, mmdberrors.PrependPath(
-			unsettableEmbeddedPointerError(pointer.Type().Elem()),
-			string(key),
-		)
+		err := unsettableEmbeddedPointerError(pointer.Type().Elem())
+		// Reset the exported pointers that fieldByIndexAlloc allocated above
+		// it.
+		if newEmbedded.IsValid() {
+			newEmbedded.SetZero()
+		}
+		return addressableValue{}, reflect.Value{}, mmdberrors.PrependPath(err, string(key))
 	}
 	return fieldValue, newEmbedded, nil
 }
 
+// unsettableEmbeddedPointerError returns the error for a nil embedded pointer
+// to an unexported struct, which reflection cannot set.
 func unsettableEmbeddedPointerError(structType reflect.Type) error {
-	return embeddedPointerError{structType: structType}
-}
-
-// embeddedPointerError is the error for a nil embedded pointer to an
-// unexported struct, which reflection cannot set.
-type embeddedPointerError struct {
-	structType reflect.Type
-}
-
-func (e embeddedPointerError) Error() string {
-	return fmt.Sprintf("cannot set embedded pointer to unexported struct type %s", e.structType)
-}
-
-// keepsEmbeddedPointers reports whether a failed field decode keeps the
-// embedded pointers that it allocated. As in encoding/json/v2, the error for
-// a nil embedded pointer to an unexported struct keeps the exported pointers
-// above it, whether or not the embedded field has a name tag.
-func keepsEmbeddedPointers(err error) bool {
-	var target embeddedPointerError
-	return errors.As(err, &target)
+	return fmt.Errorf("cannot set embedded pointer to unexported struct type %s", structType)
 }
 
 func (d *ReflectionDecoder) skipStructFieldValue(offset uint) (uint, error) {
