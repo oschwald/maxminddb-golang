@@ -1366,6 +1366,15 @@ func TestRejectRepeatedMetadataKeys(t *testing.T) {
 	require.Zero(t, allocs)
 }
 
+func TestUnmarshalMethodNames(t *testing.T) {
+	// MethodByName with a constant keeps the linker able to drop unused
+	// methods from this test binary, as in a client.
+	_, ok := unmarshalerType.MethodByName(unmarshalMethod)
+	require.True(t, ok)
+	_, ok = cursorUnmarshalerType.MethodByName(cursorUnmarshalMethod)
+	require.True(t, ok)
+}
+
 func TestPredeclaredTypes(t *testing.T) {
 	for kind, typ := range predeclaredTypes {
 		if typ == nil {

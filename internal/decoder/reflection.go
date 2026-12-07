@@ -38,6 +38,14 @@ var (
 	stringType            = reflect.TypeFor[string]()
 )
 
+// The method names of Unmarshaler and CursorUnmarshaler. They are constants
+// so that the search for a promoted method can pass a constant name to
+// reflect.Type.MethodByName.
+const (
+	unmarshalMethod       = "UnmarshalMaxMindDB"
+	cursorUnmarshalMethod = "UnmarshalMaxMindDBCursor"
+)
+
 // maxPointerIndirection is the number of pointers that the decoder follows
 // or allocates to reach one destination value. The limit ends the decode of a
 // destination whose pointers form a cycle, such as "type P *P". A finite
@@ -3077,9 +3085,9 @@ func unmarshalerPromotion(t reflect.Type) promotionInfo {
 	}
 	// tryCustomUnmarshal prefers CursorUnmarshaler, so the search must look
 	// for its method when t has it.
-	name := unmarshalerType.Method(0).Name
+	name := unmarshalMethod
 	if reflect.PointerTo(t).Implements(cursorUnmarshalerType) {
-		name = cursorUnmarshalerType.Method(0).Name
+		name = cursorUnmarshalMethod
 	}
 	actual, _ := unmarshalerPromotionCache.LoadOrStore(t, promotionFor(t, name))
 	return actual.(promotionInfo)
@@ -3171,12 +3179,24 @@ func riskyPromotionFields(t reflect.Type, name string) ([][]int, bool) {
 }
 
 // typeHasMethod reports whether an addressable embedded field of type t gives
-// its parent the method name.
+// its parent the method name, which must be unmarshalMethod or
+// cursorUnmarshalMethod.
 func typeHasMethod(t reflect.Type, name string) bool {
 	if kind := t.Kind(); kind != reflect.Pointer && kind != reflect.Interface {
 		t = reflect.PointerTo(t)
 	}
-	_, ok := t.MethodByName(name)
+	// Each call takes a constant name. For a MethodByName call with a
+	// variable name, or any reflect.Type.Method call, the linker keeps every
+	// exported method of every type in the program.
+	var ok bool
+	switch name {
+	case cursorUnmarshalMethod:
+		_, ok = t.MethodByName(cursorUnmarshalMethod)
+	case unmarshalMethod:
+		_, ok = t.MethodByName(unmarshalMethod)
+	default:
+		panic("typeHasMethod: unknown method name " + name)
+	}
 	return ok
 }
 
