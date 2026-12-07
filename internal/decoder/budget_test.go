@@ -207,6 +207,17 @@ func pointer4KKeyMap(entries int) ([]byte, uint) {
 	return buf, root
 }
 
+// countingOffsetMapKey is a uintptr type with an unmarshaler. Its key bytes
+// go to the unmarshaler, so the decoder charges them.
+type countingOffsetMapKey uintptr
+
+func (key *countingOffsetMapKey) UnmarshalMaxMindDBCursor(cursor Cursor) (Cursor, error) {
+	countingStructMapKeyCalls++
+	value, next, err := cursor.ReadString()
+	*key = countingOffsetMapKey(len(value))
+	return next, err
+}
+
 type cursorStructMapKey struct{ size int }
 
 func (key *cursorStructMapKey) UnmarshalMaxMindDBCursor(cursor Cursor) (Cursor, error) {
@@ -244,6 +255,7 @@ func TestMapKeyPayloadBoundary(t *testing.T) {
 		for _, out := range []any{
 			new(map[countingStructMapKey]uint16),
 			new(map[*countingStructMapKey]uint16),
+			new(map[*countingOffsetMapKey]uint16),
 		} {
 			countingStructMapKeyCalls = 0
 			requireExpansionLimit(t, decodeAt(buf, root, out))
@@ -1259,4 +1271,49 @@ func TestCustomDecoderTraversalIsCallerBounded(t *testing.T) {
 	var out callerBoundedWalker
 	require.NoError(t, decodeAt(binaryFanOutDepth(depth), 0, &out))
 	require.Equal(t, 1<<depth, out.leaves)
+}
+
+// TestOffsetMapKeysAreNotCharged checks that a key that stores only its
+// database offset does not use the payload allowance, with or without
+// pointer layers on the key type.
+func TestOffsetMapKeysAreNotCharged(t *testing.T) {
+	const keySize = 4 << 10
+	count := decodePayloadBudgetBytes/keySize + 1
+	// The key is not at offset 0, so a key that holds no offset fails.
+	buf := encodedString("pad")
+	keyOffset := uintptr(len(buf))
+	buf = append(buf, stringLeaf(keySize)...)
+	root := uint(len(buf))
+	buf = append(buf, mapHeader(count)...)
+	for range count {
+		buf = append(buf, ptr(int(keyOffset))...)
+		buf = append(buf, 0xA0)
+	}
+
+	var plain map[uintptr]uint16
+	require.NoError(t, decodeAt(buf, root, &plain))
+	require.Equal(t, map[uintptr]uint16{keyOffset: 0}, plain)
+
+	// Each pointer key is a new pointer, so no two entries share a key.
+	var pointer map[*uintptr]uint16
+	require.NoError(t, decodeAt(buf, root, &pointer))
+	require.Len(t, pointer, count)
+	for key := range pointer {
+		require.Equal(t, keyOffset, *key)
+	}
+
+	var double map[**uintptr]uint16
+	require.NoError(t, decodeAt(buf, root, &double))
+	require.Len(t, double, count)
+	for key := range double {
+		require.Equal(t, keyOffset, **key)
+	}
+
+	type namedOffset uintptr
+	var named map[*namedOffset]uint16
+	require.NoError(t, decodeAt(buf, root, &named))
+	require.Len(t, named, count)
+	for key := range named {
+		require.Equal(t, namedOffset(keyOffset), *key)
+	}
 }
