@@ -3,6 +3,7 @@ package decoder
 import (
 	"errors"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -155,14 +156,33 @@ func (key *countingStructMapKey) UnmarshalMaxMindDBCursor(cursor Cursor) (Cursor
 	return next, err
 }
 
+type countingStringMapKey string
+
+func (key *countingStringMapKey) UnmarshalMaxMindDBCursor(cursor Cursor) (Cursor, error) {
+	countingStructMapKeyCalls++
+	value, next, err := cursor.ReadString()
+	*key = countingStringMapKey(value)
+	return next, err
+}
+
 func TestMapKeyCustomUnmarshalDepthLimit(t *testing.T) {
+	t.Run("struct key", func(t *testing.T) {
+		testMapKeyCustomUnmarshalDepthLimit(t, reflect.TypeFor[map[countingStructMapKey]bool]())
+	})
+	t.Run("string key", func(t *testing.T) {
+		testMapKeyCustomUnmarshalDepthLimit(t, reflect.TypeFor[map[countingStringMapKey]bool]())
+	})
+}
+
+func testMapKeyCustomUnmarshalDepthLimit(t *testing.T, mapType reflect.Type) {
+	t.Helper()
 	for _, mapDepth := range []int{
 		maximumDataStructureDepth - 1,
 		maximumDataStructureDepth,
 		maximumDataStructureDepth + 1,
 	} {
 		t.Run(strconv.Itoa(mapDepth), func(t *testing.T) {
-			typ := reflect.TypeFor[map[countingStructMapKey]bool]()
+			typ := mapType
 			data := make([]byte, 0, mapDepth*2+5)
 			for range mapDepth - 1 {
 				typ = reflect.SliceOf(typ)
@@ -203,4 +223,41 @@ func decodeMapWithTrailingValue[K ~string](t *testing.T, data []byte) map[K]bool
 	require.NoError(t, err)
 	require.Equal(t, "after", value)
 	return result
+}
+
+// TestStringMapKeyErrorsPastDepthLimit checks that a string-kind key past
+// the depth limit still fails with its own error, and that the decoder does
+// not call the key unmarshaler.
+func TestStringMapKeyErrorsPastDepthLimit(t *testing.T) {
+	typ := reflect.TypeFor[map[countingStringMapKey]bool]()
+	nesting := make([]byte, 0, maximumDataStructureDepth*2)
+	for range maximumDataStructureDepth {
+		typ = reflect.SliceOf(typ)
+		nesting = append(nesting, 0x01, 0x04)
+	}
+
+	tests := []struct {
+		name    string
+		key     []byte
+		wantErr string
+	}{
+		// The key is a uint16, not a string.
+		{name: "malformed key", key: []byte{0xa0}, wantErr: "unexpected map key type: Uint16"},
+		{
+			name:    "key over the payload allowance",
+			key:     stringLeaf(decodePayloadBudgetBytes + 1),
+			wantErr: "exceeded maximum decoded record size",
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			data := slices.Concat(nesting, []byte{0xe1}, test.key, []byte{0x00, 0x07})
+			countingStructMapKeyCalls = 0
+			decoder := New(data)
+			err := decoder.Decode(0, reflect.New(typ).Interface())
+			require.ErrorContains(t, err, test.wantErr)
+			require.NotContains(t, err.Error(), "maximum data structure depth")
+			require.Zero(t, countingStructMapKeyCalls)
+		})
+	}
 }
