@@ -159,9 +159,11 @@ map value, before it reports the size for allocation. The check walks the
 contents. Each check has an allowance of 32,768 container values for the work
 that pointers add, and returns an error if the walk goes over it. It also
 returns an error if more than 32 maps or arrays of 1,024 or more values are
-nested directly in each other, with no pointer between them, inside the checked
-map or array. A container reached through a pointer counts toward the 32,768
-allowance instead. Calling
+nested in each other, with no pointer between them, inside the checked map or
+array. A smaller map or array between two of them does not reset the count. A
+container that the walk reaches through a pointer, and each container inside
+it, counts toward the 32,768-value allowance instead. The pointer that leads
+to the checked map or array is not part of the walk. Calling
 `Reader.Verify` before decoding provides a complete-database validation
 boundary for untrusted database files.
 

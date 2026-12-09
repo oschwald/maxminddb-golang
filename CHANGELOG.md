@@ -80,10 +80,13 @@
   check that runs before allocation now counts only the containers that it
   reaches through a pointer. It still rejects a record whose pointers make it
   visit more than 32,768 container values. It also rejects a record with more
-  than 32 maps or arrays of 1,024 or more values nested directly in each
-  other, with no pointer between them, inside the checked map or array. A
-  container that the check reaches through a pointer does not count toward
-  this limit. It counts toward the 32,768-value allowance instead.
+  than 32 maps or arrays of 1,024 or more values nested in each other, with
+  no pointer between them, inside the checked map or array. A smaller map or
+  array between two of them does not reset the count. A container that the
+  check reaches through a pointer, and each container inside it, do not
+  count toward this limit. They count toward the 32,768-value allowance
+  instead. The pointer that leads to the checked map or array is not part of
+  the check.
 - `Open` and `OpenBytes` now return an `InvalidDatabaseError` for a database
   whose metadata has a `binary_format_major_version` other than 2, an
   `ip_version` other than 4 or 6, or a `record_size` other than 24, 28 or 32.
@@ -165,8 +168,8 @@
   on the way to the path, and to a value whose offset is stored in a
   `uintptr` field. Before, these two cases returned the error at every
   depth. `Reader.Verify` still rejects these values. The check before the
-  allocation of a map or slice with 1,024 or more entries also still rejects
-  them.
+  allocation of a map with 512 or more entries, or of a slice with 1,024 or
+  more elements, also still rejects them.
 - A failed decode into a `uintptr` no longer changes the destination. Before,
   the decoder stored the offset and then returned the error.
 - A failed decode of a field in an embedded pointer struct no longer leaves
@@ -192,7 +195,9 @@
   the pointer, as with `SkipValue`. Each range of the same iterator starts at
   the first entry and leaves the decoder at this position, unless the range
   stops at an error from malformed data. After such an error, the position of
-  the decoder is not defined.
+  the decoder is not defined. It is also not defined when the caller stops a
+  range early and the rest of a map or slice that no pointer led to is
+  malformed.
 - `mmdbdata.NormalizeUnmarshalError` messages now name the kind of the
   database value, for example "cannot unmarshal String into type uint16".
   Before, the message also named an internal type: "cannot unmarshal String
