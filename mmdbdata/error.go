@@ -21,6 +21,11 @@ func NewInvalidDatabaseError(format string, args ...any) InvalidDatabaseError {
 
 // NewUnmarshalTypeError reports that value cannot be represented by T. It is
 // intended for generated and handwritten decoders that perform conversions.
+//
+// The error holds a string or a byte slice of more than 1,024 bytes in a
+// short form: the start of the value, at most 64 bytes, and the length of the
+// whole value. This includes a value of a named string or byte slice type. A
+// value that implements fmt.Formatter, error or fmt.Stringer stays whole.
 func NewUnmarshalTypeError[T any](value any) error {
 	return mmdberrors.NewUnmarshalTypeError(value, reflect.TypeFor[T]())
 }

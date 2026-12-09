@@ -1724,15 +1724,15 @@ func (d *ReflectionDecoder) decodeMap(
 				// the database's key encoding.
 				_, err = d.decodeValue(keyOffset, keyValue, depth)
 				// An unchanged allowance shows, without a type lookup for
-				// each map, that decodeValue accepted a pointer key and did
+				// each key, that decodeValue accepted a pointer key and did
 				// not charge it. This is so when the target type has an
-				// unmarshaler, and for a *uintptr key, which stores an offset.
+				// unmarshaler.
 				if budgetPointerKey && err == nil && d.payloadRemaining == payloadBefore {
 					err = d.reserveExactPayload(uint(len(rawKey)))
 				}
 			}
 			if err != nil {
-				return 0, mmdberrors.PrependPath(err, string(rawKey))
+				return 0, prependMapKey(err, rawKey)
 			}
 		}
 
@@ -1756,9 +1756,9 @@ func (d *ReflectionDecoder) decodeMap(
 				// Report the database key. Only a plain string key is sure
 				// to hold the same text.
 				if plainStringKey {
-					return 0, mmdberrors.PrependPath(err, keyValue.String())
+					return 0, prependMapKey(err, keyValue.String())
 				}
-				return 0, mmdberrors.PrependPath(err, string(rawKey))
+				return 0, prependMapKey(err, rawKey)
 			}
 		}
 
@@ -1805,7 +1805,7 @@ func (d *ReflectionDecoder) unmarshalValidatedMapKey(
 //
 // customKey means that decodeMap charges the key and calls the unmarshaler
 // of the key type directly. The cheap kind tests come first, so a string key
-// and a pointer key pay for no reflect or cache lookup. budgetPointerKey
+// pays for no reflect or cache lookup. budgetPointerKey
 // means that decodeMap checks a pointer key against the payload allowance
 // before decodeValue, and charges the key after it.
 func classifyMapKey(
@@ -1839,14 +1839,25 @@ func classifyMapKey(
 // key that the database stores as a pointer, unless the target type has an
 // unmarshaler. At that depth it reports true only for a target type with an
 // unmarshaler. decodeValue charges every other key or returns its error,
-// except a *uintptr key at that depth. Such a key stores an offset, not the
-// key bytes, so it is not charged there, as a uintptr key never is.
+// except a *uintptr key.
+//
+// A *uintptr key stores an offset, not the key bytes. Decoding does not charge
+// it at any depth, as it never charges a uintptr key.
 func budgetsPointerKey(keyType reflect.Type, size uint, depth int) bool {
 	if depth != maximumDataStructureDepth {
-		return depth < maximumDataStructureDepth
+		return depth < maximumDataStructureDepth && !storesOffsetOnly(keyType)
 	}
 	// An empty map has no key to check, so it skips the lookup.
 	return size != 0 && pointerKeyTargetUnmarshals(keyType)
+}
+
+// storesOffsetOnly reports whether keyType is a uintptr type with no
+// unmarshaler, or a pointer to one through at most maxPointerIndirection
+// layers. The decoder stores the database offset in such a key and does not
+// charge the key bytes.
+func storesOffsetOnly(keyType reflect.Type) bool {
+	t := unwrapPtrType(keyType)
+	return t.Kind() == reflect.Uintptr && !mayImplementUnmarshaler(t)
 }
 
 // pointerKeyTargetUnmarshals reports whether the type that keyType points to,
@@ -1869,6 +1880,13 @@ func pointerKeyTargetUnmarshals(keyType reflect.Type) bool {
 // keyExceedsPayload reports whether a map key is over the payload allowance.
 func (d *ReflectionDecoder) keyExceedsPayload(rawKey []byte) bool {
 	return d.budgetRemaining != 0 && uint(len(rawKey)) > uint(d.payloadRemaining)
+}
+
+// prependMapKey adds a map key to the path of err. The path holds a copy of
+// the key, and the payload allowance does not cover that copy for every key
+// type, so the path holds a long key in its short form.
+func prependMapKey[K string | []byte](err error, key K) error {
+	return mmdberrors.PrependPath(err, mmdberrors.ShortenText(key))
 }
 
 func (d *ReflectionDecoder) decodeSlice(

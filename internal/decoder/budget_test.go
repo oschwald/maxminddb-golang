@@ -1,10 +1,13 @@
 package decoder
 
 import (
+	"fmt"
 	"reflect"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -207,6 +210,17 @@ func pointer4KKeyMap(entries int) ([]byte, uint) {
 	return buf, root
 }
 
+// countingOffsetMapKey is a uintptr type with an unmarshaler. Its key bytes
+// go to the unmarshaler, so the decoder charges them.
+type countingOffsetMapKey uintptr
+
+func (key *countingOffsetMapKey) UnmarshalMaxMindDBCursor(cursor Cursor) (Cursor, error) {
+	countingStructMapKeyCalls++
+	value, next, err := cursor.ReadString()
+	*key = countingOffsetMapKey(len(value))
+	return next, err
+}
+
 type cursorStructMapKey struct{ size int }
 
 func (key *cursorStructMapKey) UnmarshalMaxMindDBCursor(cursor Cursor) (Cursor, error) {
@@ -244,6 +258,7 @@ func TestMapKeyPayloadBoundary(t *testing.T) {
 		for _, out := range []any{
 			new(map[countingStructMapKey]uint16),
 			new(map[*countingStructMapKey]uint16),
+			new(map[*countingOffsetMapKey]uint16),
 		} {
 			countingStructMapKeyCalls = 0
 			requireExpansionLimit(t, decodeAt(buf, root, out))
@@ -1259,4 +1274,160 @@ func TestCustomDecoderTraversalIsCallerBounded(t *testing.T) {
 	var out callerBoundedWalker
 	require.NoError(t, decodeAt(binaryFanOutDepth(depth), 0, &out))
 	require.Equal(t, 1<<depth, out.leaves)
+}
+
+// TestOffsetMapKeysAreNotCharged checks that a key that stores only its
+// database offset does not use the payload allowance, with or without
+// pointer layers on the key type.
+func TestOffsetMapKeysAreNotCharged(t *testing.T) {
+	const keySize = 4 << 10
+	count := decodePayloadBudgetBytes/keySize + 1
+	// The key is not at offset 0, so a key that holds no offset fails.
+	buf := encodedString("pad")
+	keyOffset := uintptr(len(buf))
+	buf = append(buf, stringLeaf(keySize)...)
+	root := uint(len(buf))
+	buf = append(buf, mapHeader(count)...)
+	for range count {
+		buf = append(buf, ptr(int(keyOffset))...)
+		buf = append(buf, 0xA0)
+	}
+
+	var plain map[uintptr]uint16
+	require.NoError(t, decodeAt(buf, root, &plain))
+	require.Equal(t, map[uintptr]uint16{keyOffset: 0}, plain)
+
+	// Each pointer key is a new pointer, so no two entries share a key.
+	var pointer map[*uintptr]uint16
+	require.NoError(t, decodeAt(buf, root, &pointer))
+	require.Len(t, pointer, count)
+	for key := range pointer {
+		require.Equal(t, keyOffset, *key)
+	}
+
+	var double map[**uintptr]uint16
+	require.NoError(t, decodeAt(buf, root, &double))
+	require.Len(t, double, count)
+	for key := range double {
+		require.Equal(t, keyOffset, **key)
+	}
+
+	type namedOffset uintptr
+	var named map[*namedOffset]uint16
+	require.NoError(t, decodeAt(buf, root, &named))
+	require.Len(t, named, count)
+	for key := range named {
+		require.Equal(t, namedOffset(keyOffset), *key)
+	}
+}
+
+// TestMapKeyErrorPath checks the key that an error for a map entry has in
+// its path.
+func TestMapKeyErrorPath(t *testing.T) {
+	t.Run("long key is shortened", func(t *testing.T) {
+		// One key over the allowance. Its value is a uint16, not a string.
+		buf := stringLeaf(decodePayloadBudgetBytes + 1)
+		root := uint(len(buf))
+		buf = append(buf, mapHeader(1)...)
+		buf = append(buf, ptr(0)...)
+		buf = append(buf, 0xA0)
+		wantPath := fmt.Sprintf(
+			"path /%s...(%d bytes):", strings.Repeat("\x00", 64), decodePayloadBudgetBytes+1,
+		)
+
+		// Decoding does not charge an offset key, so the value fails.
+		for _, out := range []any{
+			new(map[uintptr]string),
+			new(map[*uintptr]string),
+		} {
+			err := decodeAt(buf, root, out)
+			var typeErr mmdberrors.UnmarshalTypeError
+			require.ErrorAs(t, err, &typeErr)
+			require.Contains(t, err.Error(), wantPath)
+			require.Less(t, len(err.Error()), 1024)
+		}
+
+		// These keys fail before the decoder charges them.
+		for _, out := range []any{
+			new(map[int]uint16),
+			new(map[any]uint16),
+		} {
+			err := decodeAt(buf, root, out)
+			require.Error(t, err)
+			require.Contains(t, err.Error(), wantPath)
+			require.Less(t, len(err.Error()), 1024)
+		}
+	})
+
+	t.Run("only a key over 1,024 bytes is shortened", func(t *testing.T) {
+		type namedKey string
+		// One key that starts with the given text. Its value is a uint16,
+		// not a string.
+		record := func(start string, size int) []byte {
+			buf := mapHeader(1)
+			leaf := stringLeaf(size)
+			copy(leaf[len(leaf)-size:], start+strings.Repeat("a", size-len(start)))
+			buf = append(buf, leaf...)
+			return append(buf, 0xA0)
+		}
+		// A four-byte character ends at byte 65 of the key, so the start
+		// of the key must end 3 bytes before the limit of 64.
+		start := strings.Repeat("a", 61) + "\U0001F600"
+		whole := "path /" + start + strings.Repeat("a", 1024-len(start)) + ":"
+		shortened := "path /" + strings.Repeat("a", 61) + "...(1025 bytes):"
+
+		for _, out := range []func() any{
+			func() any { return new(map[string]string) },
+			func() any { return new(map[namedKey]string) },
+			func() any { return new(map[uintptr]string) },
+			func() any { return new(map[any]string) },
+		} {
+			err := decodeAt(record(start, 1024), 0, out())
+			var typeErr mmdberrors.UnmarshalTypeError
+			require.ErrorAs(t, err, &typeErr)
+			require.Contains(t, err.Error(), whole)
+
+			err = decodeAt(record(start, 1025), 0, out())
+			require.ErrorAs(t, err, &typeErr)
+			require.Contains(t, err.Error(), shortened)
+			require.True(t, utf8.ValidString(err.Error()))
+		}
+
+		// A key with no start of a character loses at most 4 bytes.
+		noStart := strings.Repeat("\x80", 1025)
+		err := decodeAt(record(noStart, 1025), 0, new(map[uintptr]string))
+		require.ErrorContains(t, err, "path /"+noStart[:60]+"...(1025 bytes):")
+
+		// The message of a key type error names the key in the same form.
+		err = decodeAt(record(start, 1025), 0, new(map[int]uint16))
+		var typeErr mmdberrors.UnmarshalTypeError
+		require.ErrorAs(t, err, &typeErr)
+		require.Equal(t, strings.Repeat("a", 61)+"...(1025 bytes) (string)", typeErr.Value)
+		require.Contains(t, err.Error(), shortened)
+	})
+
+	t.Run("short key stays when the allowance is used", func(t *testing.T) {
+		// 512 values of 4 KiB use the whole allowance. The value of the
+		// last key is a uint16, not a string.
+		const count = decodePayloadBudgetBytes / (4 << 10)
+		buf := stringLeaf(4 << 10)
+		root := uint(len(buf))
+		buf = append(buf, mapHeader(count+1)...)
+		for i := range count {
+			buf = append(buf, encodedString(fmt.Sprintf("k%04d", i))...)
+			buf = append(buf, ptr(0)...)
+		}
+		buf = append(buf, encodedString("last")...)
+		buf = append(buf, 0xA0)
+
+		for _, out := range []any{
+			new(map[uintptr]string),
+			new(map[*uintptr]string),
+		} {
+			err := decodeAt(buf, root, out)
+			var typeErr mmdberrors.UnmarshalTypeError
+			require.ErrorAs(t, err, &typeErr)
+			require.Contains(t, err.Error(), "path /last:")
+		}
+	})
 }
