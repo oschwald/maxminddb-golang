@@ -212,19 +212,6 @@ func (d *ReflectionDecoder) verifyDataSection(offsets map[uint]struct{}) (uint, 
 	return verifier.walks, nil
 }
 
-// decodeRecordError returns the error for a record that the verifier
-// rejected. It decodes the record, because the decoder reports the path of
-// the bad value.
-func (d *ReflectionDecoder) decodeRecordError(offset uint, verifyErr error) error {
-	var data any
-	rv := addressableValue{Value: reflect.ValueOf(&data).Elem()}
-	bounded := newBudgetedDecoder(d)
-	if _, err := bounded.decodeValue(offset, rv, 0); err != nil {
-		return newDecodingErrorAt(withoutUnsetOffset(err), offset)
-	}
-	return newDecodingErrorAt(verifyErr, offset)
-}
-
 // maxRepeatedCost is the largest cost, in budget bytes, of a pointer target
 // that the verifier walks again for each pointer to it.
 const maxRepeatedCost = 1024
@@ -396,6 +383,19 @@ func (v *dataVerifier) reservePayload(size uint) error {
 	}
 	v.payload -= uint32(size)
 	return nil
+}
+
+// decodeRecordError returns the error for a record that the verifier
+// rejected. It decodes the record, because the decoder reports the path of
+// the bad value.
+func (d *ReflectionDecoder) decodeRecordError(offset uint, verifyErr error) error {
+	var data any
+	rv := addressableValue{Value: reflect.ValueOf(&data).Elem()}
+	bounded := newBudgetedDecoder(d)
+	if _, err := bounded.decodeValue(offset, rv, 0); err != nil {
+		return newDecodingErrorAt(withoutUnsetOffset(err), offset)
+	}
+	return newDecodingErrorAt(verifyErr, offset)
 }
 
 // recordStart returns the start of the top-level value that contains offset.
