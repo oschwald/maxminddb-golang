@@ -24,9 +24,10 @@ func TestNewUnmarshalTypeErrorShortensLongValues(t *testing.T) {
 			want:  strings.Repeat("a", 1024) + " (string)",
 		},
 		{
+			// The first 64 bytes differ from the rest.
 			name:  "string over the limit",
-			value: strings.Repeat("a", 1025),
-			want:  strings.Repeat("a", 64) + "...(1025 bytes) (string)",
+			value: strings.Repeat("b", 64) + strings.Repeat("a", 961),
+			want:  strings.Repeat("b", 64) + "...(1025 bytes) (string)",
 		},
 		{
 			name:  "bytes at the limit",
@@ -54,17 +55,17 @@ func TestNewUnmarshalTypeErrorShortensLongValues(t *testing.T) {
 		{
 			name:  "string with a String method stays whole",
 			value: maskedString(strings.Repeat("a", 1025)),
-			want:  "[masked] (mmdberrors.maskedString)",
+			want:  "[masked 1025] (mmdberrors.maskedString)",
 		},
 		{
 			name:  "string with an Error method stays whole",
 			value: maskedError(strings.Repeat("a", 1025)),
-			want:  "[masked] (mmdberrors.maskedError)",
+			want:  "[masked 1025] (mmdberrors.maskedError)",
 		},
 		{
 			name:  "string with a Format method stays whole",
 			value: maskedFormatter(strings.Repeat("a", 1025)),
-			want:  "[masked] (mmdberrors.maskedFormatter)",
+			want:  "[masked 1025] (mmdberrors.maskedFormatter)",
 		},
 		{
 			name:  "bytes with a String method stay whole",
@@ -97,12 +98,16 @@ type (
 	status          uint8
 )
 
-func (maskedString) String() string { return "[masked]" }
+// The masked types show only their length, so a test can tell that the
+// method got the whole value.
+func masked[T ~string](value T) string { return "[masked " + strconv.Itoa(len(value)) + "]" }
 
-func (maskedError) Error() string { return "[masked]" }
+func (s maskedString) String() string { return masked(s) }
 
-func (maskedFormatter) Format(state fmt.State, _ rune) {
-	if _, err := state.Write([]byte("[masked]")); err != nil {
+func (e maskedError) Error() string { return masked(e) }
+
+func (f maskedFormatter) Format(state fmt.State, _ rune) {
+	if _, err := state.Write([]byte(masked(f))); err != nil {
 		panic(err)
 	}
 }

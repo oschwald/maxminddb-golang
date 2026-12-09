@@ -33,7 +33,7 @@ func TestLinkerDropsUnusedMethods(t *testing.T) {
 	_, err = os.ReadFile(filepath.Join(client, "main.go"))
 	require.NoError(t, err)
 
-	// The client opens the database, so the test cache needs this call to
+	// The client reads the database, so the test cache needs this call to
 	// track that file too.
 	database := testFile("MaxMind-DB-test-ipv4-24.mmdb")
 	_, err = os.Stat(database)
@@ -61,8 +61,13 @@ func TestLinkerDropsUnusedMethods(t *testing.T) {
 	// could drop the method for a different reason. The record for 1.1.1.3
 	// holds 1.1.1.2, so the client cannot pass with its argument alone.
 	//nolint:gosec // The binary is the client that this test built.
-	out, err = exec.CommandContext(t.Context(), binary, database, "1.1.1.3").Output()
-	require.NoError(t, err)
+	run := exec.CommandContext(t.Context(), binary, database, "1.1.1.3")
+	// The client writes its errors to stderr. Keep them apart from the
+	// value on stdout, and show them when the client fails.
+	var stderr strings.Builder
+	run.Stderr = &stderr
+	out, err = run.Output()
+	require.NoError(t, err, stderr.String())
 	require.Equal(t, "1.1.1.2", string(out))
 
 	//nolint:gosec // The arguments are the go tool and a file in t.TempDir.
