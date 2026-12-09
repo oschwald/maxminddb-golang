@@ -169,3 +169,26 @@ func TestParse(t *testing.T) {
 		})
 	}
 }
+
+func TestLookupUnread(t *testing.T) {
+	// The unread text starts at the malformed pair.
+	tests := []struct {
+		raw, value, unread string
+		ok                 bool
+	}{
+		{raw: `json:"a" maxminddb:"b"`, value: "b", ok: true},
+		{raw: `json:"a" xml:"b"`},
+		{raw: `json:"a" doc:see x:"y"`, unread: `doc:see x:"y"`},
+		{raw: `json:"a" doc:"see x:y`, unread: `doc:"see x:y`},
+		{raw: `json:"a maxminddb:"name"`, unread: `name"`},
+		// A malformed pair after the maxminddb pair hides nothing.
+		{raw: `maxminddb:"a" json:broken`, value: "a", ok: true},
+	}
+	for _, tt := range tests {
+		value, ok, unread, err := LookupUnread(tt.raw)
+		require.NoError(t, err, tt.raw)
+		require.Equal(t, tt.value, value, tt.raw)
+		require.Equal(t, tt.ok, ok, tt.raw)
+		require.Equal(t, tt.unread, unread, tt.raw)
+	}
+}

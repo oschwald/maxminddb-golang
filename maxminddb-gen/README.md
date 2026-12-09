@@ -103,9 +103,14 @@ Non-embedded fields tagged `maxminddb:"-"` are ignored. Fields without a tag,
 or with an explicit empty tag, use their Go field name, matching reflection
 decoding.
 
-Tag options follow the comma-separated `encoding/json/v2` grammar, with one
-difference: a single-quoted option that does not start with a letter or `_`,
-such as `'123'`, is an unknown option. Unknown options are ignored. The
+Tag options are separated by commas, as in `encoding/json/v2`. An unquoted
+option starts with a letter or `_`. Letters, numbers and `_` can follow. Any
+other option is a single-quoted string, such as `'123'` or
+`'future-option'`. Single quotes around text that needs none, such as
+`'future'`, are an error. An unknown option can have a value after a colon,
+such as `future:1`.
+Unknown options are ignored. `encoding/json/v2` in Go 1.27 rejects a
+single-quoted option and an unknown option with a value. The
 `maxsize:N` option can be applied to maps, MMDB arrays decoded into slices,
 strings, and bytes:
 
