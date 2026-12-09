@@ -119,7 +119,8 @@ func ExampleReader_Verify() {
 	// Access metadata information
 	metadata := db.Metadata
 	fmt.Printf("Database type: %s\n", metadata.DatabaseType)
-	fmt.Printf("Build time: %s\n", metadata.BuildTime().UTC().Format("2006-01-02 15:04:05"))
+	// metadata.BuildTime() returns the build time. The example does not
+	// print it, because it changes with each build of the test database.
 	fmt.Printf("IP version: IPv%d\n", metadata.IPVersion)
 	fmt.Printf("Languages: %v\n", metadata.Languages)
 
@@ -129,7 +130,6 @@ func ExampleReader_Verify() {
 
 	// Output:
 	// Database type: GeoIP2-City
-	// Build time: 2026-10-22 18:52:57
 	// IP version: IPv6
 	// Languages: [en zh]
 	// Description: GeoIP2 City Test Database (fake GeoIP2 data, for example purposes only)
