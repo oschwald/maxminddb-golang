@@ -613,9 +613,9 @@ func TestUnexportedEmbeddedPointer(t *testing.T) {
 			"at offset 0, path /s: cannot set embedded pointer to unexported struct type "+
 				"decoder.unexportedEmbeddedPointerTarget",
 		)
-		// As in encoding/json/v2, the exported pointer above the failed
-		// one stays allocated.
-		assert.NotNil(t, got.UnexportedEmbeddedPointerParent)
+		// The decoder resets the exported pointer that it allocated above
+		// the failed one. encoding/json/v2 keeps it.
+		assert.Nil(t, got.UnexportedEmbeddedPointerParent)
 	})
 
 	t.Run("nil pointer below an embedded struct value", func(t *testing.T) {
@@ -800,8 +800,9 @@ func TestEmbeddedPointerResetOnFieldError(t *testing.T) {
 	require.Same(t, outer, deep.Outer)
 	require.Nil(t, outer.Embedded)
 
-	// The error for a nil embedded pointer to an unexported struct keeps the
-	// exported pointer above it, with or without a name tag on the embed.
+	// The error for a nil embedded pointer to an unexported struct also
+	// resets the exported pointer above it, with or without a name tag on
+	// the embed.
 	type TaggedParent struct {
 		*unexportedEmbeddedPointerTarget `maxminddb:"e"`
 	}
@@ -816,13 +817,46 @@ func TestEmbeddedPointerResetOnFieldError(t *testing.T) {
 		"at offset 0, path /e: cannot set embedded pointer to unexported struct type "+
 			"decoder.unexportedEmbeddedPointerTarget",
 	)
-	require.NotNil(t, tagged.TaggedParent)
+	require.Nil(t, tagged.TaggedParent)
 
-	var promoted struct {
+	// Two exported pointers are above the unexported one.
+	type Holder struct {
 		*UnexportedEmbeddedPointerParent
+
+		First uint32 `maxminddb:"first"`
 	}
+	type Promoted struct {
+		*Holder
+	}
+	const wantErr = "at offset 0, path /s: cannot set embedded pointer to unexported " +
+		"struct type decoder.unexportedEmbeddedPointerTarget"
 	// {s: "x"}
-	d = New([]byte{0xe1, 0x41, 's', 0x41, 'x'})
-	require.Error(t, d.Decode(0, &promoted))
-	require.NotNil(t, promoted.UnexportedEmbeddedPointerParent)
+	sOnly := []byte{0xe1, 0x41, 's', 0x41, 'x'}
+
+	var promoted Promoted
+	d = New(sOnly)
+	require.EqualError(t, d.Decode(0, &promoted), wantErr)
+	require.Nil(t, promoted.Holder)
+
+	// The caller set the outer pointer, so only the inner one is reset.
+	holder := &Holder{First: 3}
+	promoted = Promoted{Holder: holder}
+	d = New(sOnly)
+	require.EqualError(t, d.Decode(0, &promoted), wantErr)
+	require.Same(t, holder, promoted.Holder)
+	require.Equal(t, uint32(3), holder.First)
+	require.Nil(t, holder.UnexportedEmbeddedPointerParent)
+
+	// {first: 7, s: "x"}. The first field keeps the outer pointer that it
+	// set.
+	promoted = Promoted{}
+	d = New([]byte{
+		0xe2,
+		0x45, 'f', 'i', 'r', 's', 't', 0xc1, 7,
+		0x41, 's', 0x41, 'x',
+	})
+	require.EqualError(t, d.Decode(0, &promoted), wantErr)
+	require.NotNil(t, promoted.Holder)
+	require.Equal(t, uint32(7), promoted.First)
+	require.Nil(t, promoted.UnexportedEmbeddedPointerParent)
 }
