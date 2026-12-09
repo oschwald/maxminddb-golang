@@ -30,6 +30,14 @@ type Options struct {
 // reflect.StructTag.Lookup, it returns an error for a maxminddb pair that is
 // malformed or has invalid UTF-8.
 func Lookup(raw string) (string, bool, error) {
+	value, ok, _, err := LookupUnread(raw)
+	return value, ok, err
+}
+
+// LookupUnread is Lookup, and it also returns the text that the scan did not
+// read because it stopped at a malformed pair with another key. That text
+// starts at the malformed pair. It is empty when the scan read the whole tag.
+func LookupUnread(raw string) (value string, ok bool, unread string, err error) {
 	for raw != "" {
 		i := 0
 		for i < len(raw) && raw[i] == ' ' {
@@ -46,12 +54,13 @@ func Lookup(raw string) (string, bool, error) {
 		}
 		if i == 0 || i+1 >= len(raw) || raw[i] != ':' || raw[i+1] != '"' {
 			if raw[:i] == key {
-				return "", false, errors.New("missing quoted value")
+				return "", false, "", errors.New("missing quoted value")
 			}
 			// The text after a malformed pair has no reliable pair
 			// boundary. A word in a value could look like the key.
-			break
+			return "", false, raw, nil
 		}
+		pair := raw
 		name := raw[:i]
 		raw = raw[i+1:]
 
@@ -64,9 +73,9 @@ func Lookup(raw string) (string, bool, error) {
 		}
 		if i >= len(raw) {
 			if name == key {
-				return "", false, errors.New("unterminated value")
+				return "", false, "", errors.New("unterminated value")
 			}
-			break
+			return "", false, pair, nil
 		}
 		quotedValue := raw[:i+1]
 		raw = raw[i+1:]
@@ -74,25 +83,26 @@ func Lookup(raw string) (string, bool, error) {
 			continue
 		}
 		if !utf8.ValidString(quotedValue) {
-			return "", false, errors.New("must be valid UTF-8")
+			return "", false, "", errors.New("must be valid UTF-8")
 		}
 		value, err := strconv.Unquote(quotedValue)
 		if err != nil {
-			return "", false, fmt.Errorf("invalid quoted value: %w", err)
+			return "", false, "", fmt.Errorf("invalid quoted value: %w", err)
 		}
 		if !utf8.ValidString(value) {
-			return "", false, errors.New("must be valid UTF-8")
+			return "", false, "", errors.New("must be valid UTF-8")
 		}
-		return value, true, nil
+		return value, true, "", nil
 	}
-	return "", false, nil
+	return "", false, "", nil
 }
 
 // Parse parses a maxminddb struct tag value. Its comma-separated name and
 // option grammar follows encoding/json/v2. Unknown options are ignored so
 // future versions can add options without breaking older decoders. Unlike
-// encoding/json/v2, Parse accepts a single-quoted option that does not
-// start with a letter or '_', such as '123', and ignores it as unknown.
+// encoding/json/v2 in Go 1.27, Parse accepts a single-quoted option that is
+// not an identifier, such as '123' or 'future-option', and an unknown option
+// with a value, such as future:1. It ignores both as unknown.
 //
 //nolint:nestif // Quoted names and ordinary names share the initial token dispatch.
 func Parse(tag string) (Options, error) {
@@ -224,8 +234,7 @@ func consumeUnknownOptionValue(in string) (int, error) {
 	return n, err
 }
 
-// consumeOption consumes a Go identifier or a single-quoted string. This is
-// the option token grammar used by encoding/json/v2 struct tags.
+// consumeOption consumes a Go identifier or a single-quoted string.
 func consumeOption(in string) (string, int, error) {
 	i := strings.IndexByte(in, ',')
 	if i < 0 {

@@ -124,7 +124,9 @@
   current build. Before, generation wrote the file and reported success, and
   the package silently used reflection instead of the generated decoders.
   Input files whose names start with `.` or `_` are also rejected, because
-  the Go build ignores them.
+  the Go build ignores them. This breaks a command that writes the output to
+  another directory, for example to compare it with the committed file. Write
+  the output in the package directory and compare it with `git diff`.
 - Fixed `maxminddb-gen` failing on packages that declare a name used by a
   generated local variable or parameter, such as `key`, `next`, `err` or
   `cursor`, when a field type needs that name. Generated locals now avoid
@@ -142,9 +144,12 @@
   after an escaped quote is now an error. Before, reflection replaced the
   invalid bytes with U+FFFD. Invalid UTF-8 in a tag with another key that
   ends in `maxminddb`, such as `xmaxminddb`, is no longer an error.
-  `maxminddb-gen` now ignores a `maxminddb` tag that follows a tag with
-  another key that has no `:"` after the key or no closing quote, as
-  reflection does. `go vet` reports these malformed tags.
+  `maxminddb-gen` now returns an error for a `maxminddb` tag that follows a
+  tag with another key that has no `:"` after the key or no closing quote,
+  such as `json:name maxminddb:"name"`. This includes a `maxminddb` tag that
+  is itself malformed, such as `json:name maxminddb:name`. Reflection ignores
+  such a `maxminddb` tag and uses the Go field name, so a generated decoder
+  would read another key than the tag names. `go vet` reports these malformed tags.
 - A single-quoted name, option, or option value in a `maxminddb` tag is now an
   error when an escape in it produces invalid UTF-8, such as `'\xff'`. Before,
   reflection and `maxminddb-gen` accepted a field name that no database key

@@ -1193,9 +1193,12 @@ func supportedBasic(basic *types.Basic) error {
 
 func maxminddbTag(raw string) (maxminddbtag.Options, bool, error) {
 	var options maxminddbtag.Options
-	value, tagged, err := maxminddbtag.Lookup(raw)
+	value, tagged, unread, err := maxminddbtag.LookupUnread(raw)
 	if err == nil && tagged {
 		options, err = maxminddbtag.Parse(value)
+	}
+	if err == nil && hasMaxMindDBKey(unread) {
+		err = errors.New("a malformed tag pair comes before the maxminddb pair")
 	}
 	if err != nil {
 		return maxminddbtag.Options{}, false, fmt.Errorf(
@@ -1204,6 +1207,32 @@ func maxminddbTag(raw string) (maxminddbtag.Options, bool, error) {
 		)
 	}
 	return options, tagged, nil
+}
+
+// hasMaxMindDBKey reports whether unread, the text after the point where
+// maxminddbtag.LookupUnread stopped at a malformed pair, has a maxminddb
+// key. Reflection ignores such a pair at run time, so the decoder would use
+// the Go field name with no message. The text has no reliable pair
+// boundary, so the key counts after a space or a quote, and text in a
+// broken value can match too. That tag is malformed in any case, and go vet
+// reports it.
+func hasMaxMindDBKey(unread string) bool {
+	const key = "maxminddb"
+	for start := 0; ; {
+		i := strings.Index(unread[start:], key)
+		if i < 0 {
+			return false
+		}
+		i += start
+		end := i + len(key)
+		startsWord := i == 0 || unread[i-1] == ' ' || unread[i-1] == '"'
+		// v2.9.1 also rejected a space between the key and the colon.
+		rest := strings.TrimLeft(unread[end:], " ")
+		if startsWord && rest != "" && (rest[0] == ':' || rest[0] == '"') {
+			return true
+		}
+		start = end
+	}
 }
 
 func maxSizeKindForPlan(plan *decodePlan) (decodeKind, bool) {
@@ -2723,8 +2752,7 @@ func (g *generator) checkShadowedBuiltins() error {
 	g.nextID = 0
 	file, err := parser.ParseFile(token.NewFileSet(), "", source, parser.SkipObjectResolution)
 	if err != nil {
-		// The real render reports the problem with the package's own names.
-		return nil //nolint:nilerr // Reported by render.
+		return fmt.Errorf("checking the output for shadowed builtins: %w", err)
 	}
 	scope := g.pkg.Types.Scope()
 	shadowed := make(map[string]types.Object)
