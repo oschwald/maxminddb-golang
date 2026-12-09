@@ -43,7 +43,13 @@
   way is nil. An unexported embedded field of such an anonymous struct
   type, as through a type alias, also uses default struct decoding. When the
   value passed to `Decode` has the method itself, `Decode` calls it directly,
-  as before. Named struct types are unchanged.
+  as before, with one change. If the method comes through a nil embedded
+  pointer of the anonymous struct itself, `Decode` now sets that pointer
+  first. Before, it called the method on a nil receiver. `Decode` cannot set
+  an unexported embedded pointer, so the caller must still set that one. If
+  the method returns an error, `Decode` sets the pointer back to nil, unless
+  the method put a value with another address in it. Named struct types are
+  unchanged.
 - The decoder now follows at most 100 pointers to reach the destination of
   one value, and returns an error after that. Before, a destination whose
   pointers form a cycle made decoding run without end, and some such
@@ -177,7 +183,19 @@
 - A failed decode of a field in an embedded pointer struct no longer leaves
   the embedded pointer that the decoder allocated for that field. The decoder
   resets the pointer to nil. This includes the error for a nil embedded
-  pointer to an unexported struct.
+  pointer to an unexported struct. If a custom unmarshaler put another value
+  in that pointer before it returned the error, that value stays. The decoder
+  still resets the pointer when the unmarshaler changed only a pointer inside
+  the allocated struct. It compares addresses, so it also resets a
+  replacement that has the address of the allocated struct. Two values of a
+  type with no size can share an address.
+- Decoding into a map now returns an error when the custom unmarshaler of
+  the key type leaves a key that cannot be hashed, such as a struct key with
+  a byte slice in an interface field. Before, decoding panicked.
+- The `Reader.Verify()` error for data that the search tree does not point
+  to now shortens the text of the value when that text is more than 1,024
+  bytes. The error holds the start of the text and its length. Before, the
+  error held the whole text.
 - Reflection decoding now rejects a database pointer at depth 512 for a
   `string` field with a `maxsize` tag, as it does for a `string` field
   without the tag.
