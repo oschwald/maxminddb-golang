@@ -1831,6 +1831,35 @@ func (d *ReflectionDecoder) decodeMap(
 	return offset, nil
 }
 
+// classifyMapKey reports how decodeMap handles a key of keyType.
+//
+// customKey means that decodeMap charges the key and calls the unmarshaler
+// of the key type directly. The cheap kind tests come first, so a string key
+// pays for no reflect or cache lookup. budgetPointerKey
+// means that decodeMap checks a pointer key against the payload allowance
+// before decodeValue, and charges the key after it.
+func classifyMapKey(
+	keyType reflect.Type,
+	keyKind reflect.Kind,
+	size uint,
+	depth int,
+) (customKey, budgetPointerKey bool) {
+	switch {
+	case keyType == stringType, keyKind == reflect.Interface:
+		return false, false
+	case keyKind == reflect.Pointer:
+		return false, budgetsPointerKey(keyType, size, depth)
+	default:
+		// Past the depth limit, the decoder returns the depth error before
+		// it calls the unmarshaler. A key of a string kind gets the error
+		// from the map value, after decodeMap validates and charges the
+		// key as a plain string. Any other key gets it from decodeValue.
+		return depth <= maximumDataStructureDepth &&
+			reflect.PointerTo(keyType).NumMethod() != 0 &&
+			mayImplementUnmarshaler(keyType), false
+	}
+}
+
 func (d *ReflectionDecoder) decodeBudgetedStringKey(offset uint) (string, uint, error) {
 	key, cacheOffset, nextOffset, err := d.decodeKeyAt(offset)
 	if err != nil {
@@ -1863,35 +1892,6 @@ func (d *ReflectionDecoder) unmarshalValidatedMapKey(
 	err := unmarshaler.UnmarshalMaxMindDB(decoder)
 	releaseDecoder(decoder)
 	return err
-}
-
-// classifyMapKey reports how decodeMap handles a key of keyType.
-//
-// customKey means that decodeMap charges the key and calls the unmarshaler
-// of the key type directly. The cheap kind tests come first, so a string key
-// pays for no reflect or cache lookup. budgetPointerKey
-// means that decodeMap checks a pointer key against the payload allowance
-// before decodeValue, and charges the key after it.
-func classifyMapKey(
-	keyType reflect.Type,
-	keyKind reflect.Kind,
-	size uint,
-	depth int,
-) (customKey, budgetPointerKey bool) {
-	switch {
-	case keyType == stringType, keyKind == reflect.Interface:
-		return false, false
-	case keyKind == reflect.Pointer:
-		return false, budgetsPointerKey(keyType, size, depth)
-	default:
-		// Past the depth limit, the decoder returns the depth error before
-		// it calls the unmarshaler. A key of a string kind gets the error
-		// from the map value, after decodeMap validates and charges the
-		// key as a plain string. Any other key gets it from decodeValue.
-		return depth <= maximumDataStructureDepth &&
-			reflect.PointerTo(keyType).NumMethod() != 0 &&
-			mayImplementUnmarshaler(keyType), false
-	}
 }
 
 // budgetsPointerKey reports whether decodeMap applies the payload allowance
