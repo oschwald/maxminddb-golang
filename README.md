@@ -219,7 +219,7 @@ error if pointers make the walk visit more than 32,768 container values, or if
 more than 32 maps or arrays of 1,024 or more values are nested in each other,
 with no pointer between them, inside the checked one. A smaller map or array
 between two of them does not reset the count. A container that the walk
-reaches through a pointer, and each container inside it, counts toward the
+reaches through a pointer, and each container inside it, count toward the
 32,768-value allowance instead. The pointer that leads to the checked
 container is not part of the walk.
 

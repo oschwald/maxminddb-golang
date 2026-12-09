@@ -90,7 +90,7 @@ type Decoder = decoder.Decoder
 // slices are nested in each other, with no pointer between them, inside the
 // container. A smaller map or slice between two of them does not reset the
 // count. A container that the walk reaches through a pointer, and each
-// container inside it, counts toward the 32,768-value allowance instead. The
+// container inside it, count toward the 32,768-value allowance instead. The
 // pointer that leads to the checked container is not part of the walk.
 //
 // Cursor provides these operations:

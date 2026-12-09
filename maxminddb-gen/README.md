@@ -165,7 +165,7 @@ returns an error if more than 32 maps or arrays of 1,024 or more values are
 nested in each other, with no pointer between them, inside the checked map or
 array. A smaller map or array between two of them does not reset the count. A
 container that the walk reaches through a pointer, and each container inside
-it, counts toward the 32,768-value allowance instead. The pointer that leads
+it, count toward the 32,768-value allowance instead. The pointer that leads
 to the checked map or array is not part of the walk. Calling
 `Reader.Verify` before decoding provides a complete-database validation
 boundary for untrusted database files.
