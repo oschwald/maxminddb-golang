@@ -2,6 +2,7 @@ package decoder
 
 import (
 	"encoding/hex"
+	"errors"
 	"math/big"
 	"reflect"
 	"testing"
@@ -577,7 +578,7 @@ func TestUnexportedEmbeddedPointer(t *testing.T) {
 		require.EqualError(
 			t,
 			d.Decode(0, &got),
-			"at offset 0, path /s: cannot set embedded pointer to unexported struct type "+
+			"at offset 0, path /s: cannot set unexported embedded pointer to struct type "+
 				"decoder.unexportedEmbeddedPointerTarget",
 		)
 	})
@@ -610,7 +611,7 @@ func TestUnexportedEmbeddedPointer(t *testing.T) {
 		require.EqualError(
 			t,
 			d.Decode(0, &got),
-			"at offset 0, path /s: cannot set embedded pointer to unexported struct type "+
+			"at offset 0, path /s: cannot set unexported embedded pointer to struct type "+
 				"decoder.unexportedEmbeddedPointerTarget",
 		)
 		// The decoder resets the exported pointer that it allocated above
@@ -626,7 +627,7 @@ func TestUnexportedEmbeddedPointer(t *testing.T) {
 		require.EqualError(
 			t,
 			d.Decode(0, &got),
-			"at offset 0, path /s: cannot set embedded pointer to unexported struct type "+
+			"at offset 0, path /s: cannot set unexported embedded pointer to struct type "+
 				"decoder.unexportedEmbeddedPointerTarget",
 		)
 	})
@@ -657,7 +658,7 @@ func TestUnexportedEmbeddedPointer(t *testing.T) {
 		require.EqualError(
 			t,
 			d.Decode(0, &got),
-			"at offset 0, path /s: cannot set embedded pointer to unexported struct type "+
+			"at offset 0, path /s: cannot set unexported embedded pointer to struct type "+
 				"decoder.unexportedEmbeddedPointerTarget",
 		)
 	})
@@ -672,7 +673,7 @@ func TestUnexportedEmbeddedPointer(t *testing.T) {
 		require.EqualError(
 			t,
 			err,
-			"at offset 0, path /e: cannot set embedded pointer to unexported struct type "+
+			"at offset 0, path /e: cannot set unexported embedded pointer to struct type "+
 				"decoder.unexportedEmbeddedPointerTarget",
 		)
 	})
@@ -814,7 +815,7 @@ func TestEmbeddedPointerResetOnFieldError(t *testing.T) {
 	require.EqualError(
 		t,
 		d.Decode(0, &tagged),
-		"at offset 0, path /e: cannot set embedded pointer to unexported struct type "+
+		"at offset 0, path /e: cannot set unexported embedded pointer to struct type "+
 			"decoder.unexportedEmbeddedPointerTarget",
 	)
 	require.Nil(t, tagged.TaggedParent)
@@ -828,7 +829,7 @@ func TestEmbeddedPointerResetOnFieldError(t *testing.T) {
 	type Promoted struct {
 		*Holder
 	}
-	const wantErr = "at offset 0, path /s: cannot set embedded pointer to unexported " +
+	const wantErr = "at offset 0, path /s: cannot set unexported embedded pointer to " +
 		"struct type decoder.unexportedEmbeddedPointerTarget"
 	// {s: "x"}
 	sOnly := []byte{0xe1, 0x41, 's', 0x41, 'x'}
@@ -859,4 +860,46 @@ func TestEmbeddedPointerResetOnFieldError(t *testing.T) {
 	require.NotNil(t, promoted.Holder)
 	require.Equal(t, uint32(7), promoted.First)
 	require.Nil(t, promoted.UnexportedEmbeddedPointerParent)
+}
+
+var errReplacingField = errors.New("replacing field failed")
+
+// replaceEmbeddedPointer runs in the unmarshaler of replacingField.
+var replaceEmbeddedPointer func()
+
+type replacingField string
+
+func (*replacingField) UnmarshalMaxMindDB(*Decoder) error {
+	replaceEmbeddedPointer()
+	return errReplacingField
+}
+
+type ReplacingEmbedded struct {
+	S      replacingField `maxminddb:"s"`
+	Marker int
+}
+
+// TestEmbeddedPointerResetKeepsReplacement checks that a failed field decode
+// resets only the pointer that the decoder allocated. A custom unmarshaler
+// can put its own value in the embedded pointer before it returns the error.
+func TestEmbeddedPointerResetKeepsReplacement(t *testing.T) {
+	// {s: "x"}
+	data := []byte{0xe1, 0x41, 's', 0x41, 'x'}
+
+	var got struct {
+		*ReplacingEmbedded
+	}
+	replacement := &ReplacingEmbedded{Marker: 7}
+	replaceEmbeddedPointer = func() { got.ReplacingEmbedded = replacement }
+	d := New(data)
+	require.ErrorIs(t, d.Decode(0, &got), errReplacingField)
+	require.Same(t, replacement, got.ReplacingEmbedded)
+	require.Equal(t, 7, got.Marker)
+
+	// With no replacement, the decoder resets its own pointer.
+	got.ReplacingEmbedded = nil
+	replaceEmbeddedPointer = func() {}
+	d = New(data)
+	require.ErrorIs(t, d.Decode(0, &got), errReplacingField)
+	require.Nil(t, got.ReplacingEmbedded)
 }
