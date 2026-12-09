@@ -10,6 +10,7 @@ import (
 	"go/parser"
 	"go/token"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime/debug"
@@ -186,62 +187,6 @@ func discoverTargets(paths []string, output string) (generationRequest, error) {
 	}, nil
 }
 
-// validateOutputPath rejects output paths that the package build would not
-// compile. Such a file would be written successfully, but the package would
-// silently fall back to reflection-based decoding. The returned path names the
-// same file through cwd, so later package loads see the spelling that the go
-// command uses for the package directory.
-func validateOutputPath(cwd, output string) (string, error) {
-	if output != "" && os.IsPathSeparator(output[len(output)-1]) {
-		return "", fmt.Errorf("output %q ends in a path separator, not a Go file name", output)
-	}
-	name := filepath.Base(output)
-	if filepath.Ext(name) != goFileExtension {
-		return "", fmt.Errorf("output %q is not a Go source file", output)
-	}
-	if strings.HasSuffix(name, "_test.go") {
-		return "", fmt.Errorf(
-			"output %q is a test file and is not part of the package build",
-			output,
-		)
-	}
-	if strings.HasPrefix(name, ".") || strings.HasPrefix(name, "_") {
-		return "", fmt.Errorf(
-			"output %q starts with %q and is ignored by the Go build",
-			output,
-			name[:1],
-		)
-	}
-	// Resolve the directory as written. Cleaning it first would treat
-	// link/.. as the current directory even when link is a symlink.
-	dir := output[:len(output)-len(name)]
-	if dir == "" {
-		dir = "."
-	}
-	if !sameDirectory(dir, cwd) {
-		return "", fmt.Errorf("output %q is not in the current package directory", output)
-	}
-	path := filepath.Join(cwd, name)
-	if info, err := os.Stat(path); err == nil && info.IsDir() {
-		return "", fmt.Errorf("output %q is a directory, not a Go source file", output)
-	}
-	return path, nil
-}
-
-// sameDirectory reports whether two paths name the same existing directory,
-// including when one of them reaches it through a symlink.
-func sameDirectory(a, b string) bool {
-	aInfo, err := os.Stat(a)
-	if err != nil {
-		return false
-	}
-	bInfo, err := os.Stat(b)
-	if err != nil {
-		return false
-	}
-	return os.SameFile(aInfo, bInfo)
-}
-
 func loadInputFile(
 	fset *token.FileSet,
 	cwd, path string,
@@ -348,19 +293,6 @@ func appendUnique(values []string, value string) []string {
 	return append(values, value)
 }
 
-func combineBuildConstraints(values []string) string {
-	if len(values) == 0 {
-		return ""
-	}
-	if len(values) == 1 {
-		return values[0]
-	}
-	for i, value := range values {
-		values[i] = "(" + value + ")"
-	}
-	return strings.Join(values, " && ")
-}
-
 func splitBuildSuffix(filename string) (stem, suffix, buildConstraint string) {
 	stem = strings.TrimSuffix(filename, filepath.Ext(filename))
 	parts := strings.Split(stem, "_")
@@ -440,4 +372,90 @@ func parseIgnoreDirective(
 		ignored[name] = position
 	}
 	return nil
+}
+
+// validateOutputPath rejects output paths that the package build would not
+// compile. Such a file would be written successfully, but the package would
+// silently fall back to reflection-based decoding. The returned path names the
+// same file through cwd, so later package loads see the spelling that the go
+// command uses for the package directory.
+func validateOutputPath(cwd, output string) (string, error) {
+	if output != "" && os.IsPathSeparator(output[len(output)-1]) {
+		return "", fmt.Errorf("output %q ends in a path separator, not a Go file name", output)
+	}
+	name := filepath.Base(output)
+	if filepath.Ext(name) != goFileExtension {
+		return "", fmt.Errorf("output %q is not a Go source file", output)
+	}
+	if strings.HasSuffix(name, "_test.go") {
+		return "", fmt.Errorf(
+			"output %q is a test file and is not part of the package build",
+			output,
+		)
+	}
+	if strings.HasPrefix(name, ".") || strings.HasPrefix(name, "_") {
+		return "", fmt.Errorf(
+			"output %q starts with %q and is ignored by the Go build",
+			output,
+			name[:1],
+		)
+	}
+	// Resolve the directory as written. Cleaning it first would treat
+	// link/.. as the current directory even when link is a symlink.
+	dir := output[:len(output)-len(name)]
+	if dir == "" {
+		dir = "."
+	}
+	same, err := sameDirectory(dir, cwd)
+	if err != nil {
+		return "", fmt.Errorf("checking the directory of output %q: %w", output, err)
+	}
+	if !same {
+		return "", fmt.Errorf("output %q is not in the current package directory", output)
+	}
+	path := filepath.Join(cwd, name)
+	info, err := os.Stat(path)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return "", fmt.Errorf("checking output %q: %w", output, err)
+	}
+	if err == nil && info.IsDir() {
+		return "", fmt.Errorf("output %q is a directory, not a Go source file", output)
+	}
+	return path, nil
+}
+
+// sameDirectory reports whether two paths name the same existing directory,
+// including when one of them reaches it through a symlink. A path that does
+// not exist is not the same directory as any other. Any other os.Stat failure
+// is an error.
+func sameDirectory(a, b string) (bool, error) {
+	aInfo, err := os.Stat(a)
+	if err != nil {
+		return false, ignoreNotExist(err)
+	}
+	bInfo, err := os.Stat(b)
+	if err != nil {
+		return false, ignoreNotExist(err)
+	}
+	return os.SameFile(aInfo, bInfo), nil
+}
+
+func ignoreNotExist(err error) error {
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	return err
+}
+
+func combineBuildConstraints(values []string) string {
+	if len(values) == 0 {
+		return ""
+	}
+	if len(values) == 1 {
+		return values[0]
+	}
+	for i, value := range values {
+		values[i] = "(" + value + ")"
+	}
+	return strings.Join(values, " && ")
 }
