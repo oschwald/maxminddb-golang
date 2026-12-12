@@ -2,255 +2,196 @@
 
 ## Unreleased
 
-- `NetworksWithin` now skips aliases of the IPv4 subtree when the prefix
-  starts inside an alias, such as `2002:100::/24` or `::ffff:1.0.0.0/104`.
-  Before, it skipped an alias only when the prefix contained the whole alias,
-  such as `2002::/16`. To iterate over these networks, use
-  `IncludeAliasedNetworks`.
+### Before you upgrade
+
+These changes can give other results for the same record, or return an error
+where decoding or opening succeeded before.
+
 - An embedded struct with a `maxminddb` name tag is now decoded only as a
-  named field, as in `encoding/json`. Before, its fields were also promoted to
-  the parent, so a key at the parent level could fill a field of the embedded
-  struct. For example, with ``struct{ Names `maxminddb:"names"` }``, both
-  `{"names": {"en": "X"}}` and `{"en": "X"}` set `Names.En`. Now only the
-  first does. A parent-level key can now fill another field with the same
-  name that the tagged struct used to shadow, such as a field of the same
-  struct type embedded without a tag. To decode parent-level keys into the
-  embedded struct instead, remove the name tag.
-- Fixed a panic when a named field is an unexported embedded struct whose
-  type has a custom unmarshaler, and the decoder does not call that
-  unmarshaler through the parent. For example, this happened when two such
-  fields have conflicting methods. Decoding now returns an error when the
-  record has the key for that field.
-- Fixed the decoder not calling a custom unmarshaler that an anonymous struct
-  gets from an embedded field, such as `struct{ Label }` where `*Label` has
-  `UnmarshalMaxMindDB`. Before, the decoder called the method only when the
-  anonymous struct was the value passed to `Decode`. As a struct field, a
-  slice element, a map key or value, a `DecodePath` result, or behind a
-  further pointer or an interface value, the decoder used default struct
-  decoding. Now it calls the method in these places too, as it does for a
-  named struct type, except in the cases below. The method
-  decodes the whole value, so the decoder no longer fills the other fields of
-  such an anonymous struct. If the method comes through a nil embedded
-  pointer of the anonymous struct itself, such as in `struct{ *Label }`, the
-  decoder sets that pointer to a new value before it calls the method. In
-  every other case where a nil embedded pointer or interface may be on the
-  way to the method, the decoder uses default struct decoding, as before.
-  This includes a nil pointer inside an embedded named type, a nil embedded
-  interface or one that holds such a value, a nil pointer that the decoder
-  cannot set, and a nil pointer when it cannot tell which embedded field the
-  method comes from. A method that comes through more than 32 levels of
-  embedded fields also uses default struct decoding, even when nothing on the
-  way is nil. An unexported embedded field of such an anonymous struct
-  type, as through a type alias, also uses default struct decoding. When the
-  value passed to `Decode` has the method itself, `Decode` calls it directly,
-  as before, with one change. If the method comes through a nil embedded
-  pointer of the anonymous struct itself, `Decode` now sets that pointer
-  first. Before, it called the method on a nil receiver. `Decode` cannot set
-  an unexported embedded pointer, so the caller must still set that one. The
-  same holds when several embedded fields of the anonymous struct have the
-  method and the decoder cannot tell which of them Go takes. If
-  the method returns an error, `Decode` sets the pointer back to nil, unless
-  the method put a value with another address in it. Named struct types are
-  unchanged.
-- The decoder now follows at most 100 pointers to reach the destination of
-  one value, and returns an error after that. Before, a destination whose
-  pointers form a cycle made decoding run without end, and some such
-  destinations used memory without limit. Examples are `type P *P`, a struct
-  field, map value or slice element of that type, and an `any` that holds a
-  pointer to itself. A finite chain of more than 100 pointers gets the same
-  error.
-- The 2 MiB limit on decoded record data now includes a map key that a custom
-  unmarshaler decodes into a key type that is not a string type, such as
-  `type Key struct{ Label }`. Before, the limit included a key that a custom
-  unmarshaler decodes only when the key type was a string type. The limit
-  now also includes a map key that a custom unmarshaler decodes into a
-  pointer key type, such as `map[*Key]V`. A map with more than 2 MiB of such
-  keys returns the "exceeded maximum decoded record size" error.
-  The limit does not include a `uintptr` or `*uintptr` key, which stores the
-  offset of the database key and copies no key bytes.
-- Decoding now returns an error when a record has a key for an embedded
-  pointer to an unexported struct, or for one of its fields, and that pointer
-  is nil. Reflection cannot set such a pointer. Before, the decoder dropped
-  the value and returned no error. As in `encoding/json`, the decoder now
-  fills the struct when the caller set the pointer before decoding. Before, it
-  ignored these fields. An exception is a pointer with a name tag whose type
-  has a custom unmarshaler. As for the value form, decoding returns an error
-  when the record has its key. These fields now also follow the field
-  precedence rules, so one of them can shadow a field with the same name in a
-  later embedded struct. To avoid the error, embed the struct by value, or
-  export its type so that the decoder can allocate it. Decoding also returns
-  an error for a uint128 value whose field is an unexported embedded alias of
-  `big.Int` with a name tag. Before, the value form of that field panicked.
-  A pointer that the caller set and a value embed do not avoid this error. Use
-  an exported field of type `big.Int` or `*big.Int`.
-- Fixed `Cursor.Map`, `MapReader.Size` and `SliceCursor.Size` in `mmdbdata`
-  rejecting a valid map or array of 1,024 or more values, counting each map
-  key and each map value, when the containers nested in it hold more than
-  32,768 values. The error was "exceeded maximum decoded record size". The
-  check that runs before allocation now counts only the containers that it
-  reaches through a pointer. It still rejects a record whose pointers make it
-  visit more than 32,768 container values. It also rejects a record with more
-  than 32 maps or arrays of 1,024 or more values nested in each other, with
-  no pointer between them, inside the checked map or array. A smaller map or
-  array between two of them does not reset the count. A container that the
-  check reaches through a pointer, and each container inside it, do not
-  count toward this limit. They count toward the 32,768-value allowance
-  instead. The pointer that leads to the checked map or array is not part of
-  the check.
+  named field, as in `encoding/json`. Its fields are no longer also promoted
+  to the parent. A key at the parent level can now fill another field with
+  the same name. To decode parent-level keys into the embedded struct, remove
+  the name from the tag.
+- The decoder now calls a custom unmarshaler that an anonymous struct gets
+  from an embedded field, such as `struct{ Label }` where `*Label` has
+  `UnmarshalMaxMindDB`. Before, it called the method only for the value
+  passed to `Decode`. The method decodes the whole value, so the decoder no
+  longer fills the other fields of such a struct. To keep them when the
+  record has a key for the embedded value, give the field a name, such as
+  `Label Label`. When the record stores the fields of the embedded struct
+  beside the other fields, declare those fields and their tags in the struct.
+  For a nested struct or a `DecodePath` result, the decoder still decodes the
+  struct by its fields when the method would run on a nil embedded pointer or
+  interface that the decoder cannot safely set.
+- `Decode` now sets a nil embedded pointer of an anonymous struct, as in
+  `struct{ *Label }`, before it calls an unmarshaler that the struct gets
+  through that pointer. Before, the method ran on a nil receiver. Set the
+  pointer yourself when the embedded field is unexported, or when more than
+  one embedded field has the method. In those two cases, and for a nil
+  embedded interface, `Decode` still calls the method on a nil receiver, as
+  before. If the method fails, `Decode` sets the pointer back to nil, unless
+  the method put a value with another address in it.
+- As in `encoding/json`, the decoder now fills the exported fields of an
+  unexported embedded pointer to a struct when the caller set the pointer.
+  Before, it ignored these fields. They now follow the field precedence
+  rules, so one of them can shadow a field with the same name in a later
+  embedded struct. When the pointer is nil and the record has a key for the
+  pointer's name tag or for one of its fields, decoding now returns an
+  error, because reflection cannot set the pointer. Before, the decoder
+  dropped the value. Set the pointer before decoding, or embed the struct by
+  value.
+- Decoding now returns an error when the record has the key of an unexported
+  embedded field with a name tag whose type is a named struct with a custom
+  unmarshaler, and the parent struct does not get that method, for example
+  because two embedded fields have it. Before, a field embedded by value
+  panicked, and a field embedded by pointer dropped the value. Use a field
+  with an exported name.
+- Decoding a uint128 value into an unexported embedded alias of `big.Int`
+  with a name tag now returns an error. Before, decoding panicked when the
+  alias was embedded by value. Use an exported field of type `big.Int` or
+  `*big.Int`.
+- Decoding into a struct now returns an error when a field has a malformed
+  `maxminddb` tag, such as `maxminddb:"name` with no closing quote or
+  `maxminddb"name"` with no colon. Before, reflection ignored the tag and
+  used the Go field name. Invalid UTF-8 in a tag value after an escaped
+  quote is now also an error. So is an escape that produces invalid UTF-8 in
+  a single-quoted name, option or option value, such as `'\xff'`, also in
+  `maxminddb-gen`. Invalid UTF-8 in a tag with another key that ends in
+  `maxminddb`, such as `xmaxminddb`, is no longer an error.
 - `Open` and `OpenBytes` now return an `InvalidDatabaseError` for a database
   whose metadata has a `binary_format_major_version` other than 2, an
   `ip_version` other than 4 or 6, or a `record_size` other than 24, 28 or 32.
-  Before, such a database opened, and lookups returned wrong results or
-  failed. A `node_count` too large for the file is now always rejected on
-  open, including values where the search tree offset arithmetic wrapped.
-  The error for a `node_count` that overflows the search tree size is now
-  "the MaxMind DB contains invalid metadata" instead of "database tree size
-  would overflow".
-- `Open` and `OpenBytes` now return an `InvalidDatabaseError` for a database
-  whose metadata map or metadata `description` map repeats a key. Before, such
-  a database opened. For a repeated field such as `node_count` or
-  `record_size`, the reader used the last value. Other readers can use the
-  first value, so two readers could read the same file differently.
-- `Reader.Verify()` now rejects a database whose metadata does not have a key
-  that the MaxMind DB specification requires: `binary_format_major_version`,
-  `binary_format_minor_version`, `build_epoch`, `database_type`, `ip_version`,
-  `node_count` or `record_size`. It also rejects a value for one of these keys
-  that is not encoded as the type that the specification requires, such as a
-  `record_size` stored as a 32-bit unsigned integer. Before, `Verify` checked
-  only the decoded values, so it could not tell a key that is not present
-  from a zero value. `Open` and `OpenBytes` do not make these checks. They do
-  reject a database with no `binary_format_major_version`, `ip_version` or
-  `record_size`, because a key that is not present reads as zero.
+  They also reject a metadata map or `description` map that repeats a key,
+  and a `node_count` so large that the search tree offset wrapped. Before,
+  some of these databases opened, and lookups could return wrong results.
+- `Reader.Verify` now rejects a database whose metadata does not have a key
+  that the MaxMind DB specification requires. It also rejects a required key
+  with another type than the specification requires, such as a `record_size`
+  stored as a 32-bit unsigned integer. `Open` and `OpenBytes` reject a
+  database with no `binary_format_major_version`, `ip_version` or
+  `record_size`. Only `Verify` checks every required key and its type. If
+  you build databases, run `Verify` on them.
+- `NetworksWithin` now skips aliases of the IPv4 subtree when the prefix is
+  inside an alias, such as `2002:100::/24` or `::ffff:1.0.0.0/104`. Before,
+  it skipped an alias only when the prefix contained the whole alias, such as
+  `2002::/16`. To iterate over these networks, pass
+  `IncludeAliasedNetworks()`.
+- `LookupOffset` now returns a `Result` with an error for an offset outside
+  the data section. `Found` returns `false` for it, and `Decode` and
+  `DecodePath` return the error. Before, `Err` returned `nil` and `Found`
+  returned `true`. The error is not an `InvalidDatabaseError`. `LookupOffset`
+  still accepts the offset of a `Result` that was not found.
+- The decoder now returns an error when it must follow more than 100 Go
+  pointers to reach the destination of one value. Before, a destination whose
+  pointers form a cycle, such as `type P *P` or an `any` that holds a pointer
+  to itself, made decoding run without end.
+- In reflection decoding, the 2 MiB limit on decoded record data now
+  includes every map key that a custom unmarshaler decodes. Before, the limit
+  included such a key only when the key type was a string type. It now also
+  includes a struct key and a pointer key, such as `map[*Key]V`. A `uintptr`
+  or `*uintptr` key stores the offset of the database key and does not
+  count. A `maxminddb-gen` decoder does not apply this limit.
+
+### `maxminddb-gen`
+
 - `maxminddb-gen` now rejects an `-output` path that the package build would
   not compile: a file outside the current package directory, a file without a
   `.go` extension, a `_test.go` file, a file whose name starts with `.` or
-  `_`, or a file whose `GOOS` or `GOARCH` name suffix excludes it from the
-  current build. Before, generation wrote the file and reported success, and
-  the package silently used reflection instead of the generated decoders.
-  Input files whose names start with `.` or `_` are also rejected, because
-  the Go build ignores them. This breaks a command that writes the output to
-  another directory, for example to compare it with the committed file. Write
-  the output in the package directory and compare it with `git diff`.
-- Fixed `maxminddb-gen` failing on packages that declare a name used by a
-  generated local variable or parameter, such as `key`, `next`, `err` or
-  `cursor`, when a field type needs that name. Generated locals now avoid
-  every package-level name.
+  `_`, or a file that a `GOOS` or `GOARCH` name suffix excludes from the
+  current build. Before, generation wrote such a file and reported success,
+  and the package silently used reflection. If you write the output to
+  another directory to compare it with the committed file, write it in the
+  package directory and use `git diff`. `maxminddb-gen` also rejects an input
+  file whose name starts with `.` or `_`, because the Go build ignores it.
 - `maxminddb-gen` now rejects a package-level declaration that shadows a Go
-  builtin the generated code uses, such as a function named `clear` or `len`,
-  and names the declaration in its error. Before, generation failed with an
-  unclear type error, or wrote a decoder that called the package's function
-  instead of the builtin.
-- Reflection decoding now reads the raw struct tag with the same scanner as
-  `maxminddb-gen`. Decoding into a struct now returns an error when a field
-  has a malformed `maxminddb` tag, such as `maxminddb:"name` with no closing
-  quote or `maxminddb"name"` with no colon. Before, reflection ignored the tag
-  and used the Go field name. A `maxminddb` tag value with invalid UTF-8
-  after an escaped quote is now an error. Before, reflection replaced the
-  invalid bytes with U+FFFD. Invalid UTF-8 in a tag with another key that
-  ends in `maxminddb`, such as `xmaxminddb`, is no longer an error.
-  `maxminddb-gen` now returns an error for a `maxminddb` tag that follows a
-  tag with another key that has no `:"` after the key or no closing quote,
-  such as `json:name maxminddb:"name"`. This includes a `maxminddb` tag that
-  is itself malformed, such as `json:name maxminddb:name`. Reflection ignores
-  such a `maxminddb` tag and uses the Go field name, so a generated decoder
-  would read another key than the tag names. `go vet` reports these malformed tags.
-- A single-quoted name, option, or option value in a `maxminddb` tag is now an
-  error when an escape in it produces invalid UTF-8, such as `'\xff'`. Before,
-  reflection and `maxminddb-gen` accepted a field name that no database key
-  can match.
-- A single-quoted option that does not start with a letter or `_`, such as
-  `'123'` or `''`, is no longer reported as "unnecessarily quoted". It is an
-  unknown option, and the decoder ignores it.
-- `LookupOffset` now returns a `Result` with an error for an offset outside
-  the data section. Before, `Err` returned `nil` and `Found` returned `true`
-  for such an offset. `Decode` and `DecodePath` now return the error from
-  `Err` before decoding starts. This error is not an `InvalidDatabaseError`.
-  Before, they returned an `InvalidDatabaseError` when the decoder read past
-  the end of the data, and no error when a custom unmarshaler read nothing.
-  `LookupOffset` still accepts the offset of a `Result` that was not found.
-- `Verify` no longer decodes a large value again for each data record that
-  points to it. Before, a small database with many pointers to one large
-  value took seconds to verify. `Verify` still charges the value to the
-  decode limits of each record that points to it. `Verify` is also faster on
-  valid databases.
+  builtin that the generated code uses, such as a function named `clear` or
+  `len`. The error names the declaration. Rename it.
+- `maxminddb-gen` now returns an error for a struct tag that has a malformed
+  pair before the `maxminddb` pair, such as `json:name maxminddb:"name"`.
+  Reflection ignores the `maxminddb` pair in such a tag and uses the Go field
+  name. The generator also returns the error when such a tag has the word
+  `maxminddb` in another place, such as inside a value. It still reads a
+  valid `maxminddb` pair that comes before the malformed pair. `go vet`
+  reports these tags.
 - `maxminddb-gen` now adds a `cgo` build constraint to its output when an
-  input file imports `"C"`. Before, a build with `CGO_ENABLED=0` dropped the
-  input file but kept the generated file, and failed on the undefined types.
-- Reflection decoding no longer checks the size of a scalar that it skips,
-  at any depth. Before, a scalar with an invalid size, such as a `uint16`
-  with a size of 3 bytes, gave no error when it was the value of an unknown
-  struct field, but gave an `InvalidDatabaseError` when it was inside a
-  skipped map or array. Now neither case gives an error, as in generated
-  decoders. The same rule now applies to the values that `DecodePath` passes
-  on the way to the path, and to a value whose offset is stored in a
-  `uintptr` field. Before, these two cases returned the error at every
-  depth. `Reader.Verify` still rejects these values. The check before the
-  allocation of a map with 512 or more entries, or of a slice with 1,024 or
-  more elements, also still rejects them.
-- A failed decode into a `uintptr` no longer changes the destination. Before,
-  the decoder stored the offset and then returned the error.
+  input file imports `"C"`. Before, a build with `CGO_ENABLED=0` kept the
+  generated file and failed on the undefined types. Regenerate to get the
+  constraint.
+- Fixed `maxminddb-gen` failing on a package that declares a name that a
+  generated local variable or parameter uses, such as `key`, `next`, `err` or
+  `cursor`.
+
+### `mmdbdata`
+
+- Fixed the position of `mmdbdata.Decoder` after `ReadMap` or `ReadSlice`
+  reads a map or slice through a pointer. The next read on the same `Decoder`
+  started at the wrong offset, so it returned wrong data with no error, or it
+  failed. When the iteration ends or the caller stops it, the next read now
+  starts after the pointer, as with `SkipValue`.
+- Fixed `Cursor.Map`, `MapReader.Size` and `SliceCursor.Size` rejecting a
+  valid map of 512 or more entries, or a valid array of 1,024 or more
+  elements, with "exceeded maximum decoded record size" when the containers
+  nested in it hold more than 32,768 values. The "High-Performance Custom
+  Unmarshaling" section of the README describes the limits that still apply.
+
+### Decoding fixes
+
+- Fixed a panic when the custom unmarshaler of a map key type leaves a key
+  that cannot be hashed, such as a struct key with a byte slice in an
+  interface field. Decoding now returns an error.
+- Reflection decoding no longer checks the size of a scalar that it skips.
+  Before, a scalar with an invalid size, such as a `uint16` of 3 bytes, gave
+  an error inside a skipped map or array, on the way to a `DecodePath` path
+  and for a `uintptr` field, but not as the value of an unknown struct field.
+  Now none of these gives an error, as in generated decoders. `Reader.Verify`
+  still rejects these values, and so does the size check before the
+  allocation of a large map or slice.
+- A failed decode into a `uintptr` no longer changes the destination.
 - A failed decode of a field in an embedded pointer struct no longer leaves
   the embedded pointer that the decoder allocated for that field. The decoder
-  resets the pointer to nil. This includes the error for a nil embedded
-  pointer to an unexported struct. If a custom unmarshaler put another value
-  in that pointer before it returned the error, that value stays. The decoder
-  still resets the pointer when the unmarshaler changed only a pointer inside
-  the allocated struct. It compares addresses, so it also resets a
-  replacement that has the address of the allocated struct. Two values of a
-  type with no size can share an address.
-- Decoding into a map now returns an error when the custom unmarshaler of
-  the key type leaves a key that cannot be hashed, such as a struct key with
-  a byte slice in an interface field. Before, decoding panicked.
-- The `Reader.Verify()` error for data that the search tree does not point
-  to now shortens the text of the value when that text is more than 1,024
-  bytes. The error holds the start of the text and its length. Before, the
-  error held the whole text.
-- Reflection decoding now rejects a database pointer at depth 512 for a
-  `string` field with a `maxsize` tag, as it does for a `string` field
-  without the tag.
+  sets the pointer back to nil, unless a custom unmarshaler put a value with
+  another address in it.
+- Reflection decoding now applies the depth limit of 512 to a database
+  pointer for a `string` field with a `maxsize` tag. It also checks the limit
+  before it calls the custom unmarshaler of a string map key.
+- A single-quoted tag option that does not start with a letter or `_`, such
+  as `'123'` or `''`, is now an unknown option, and the decoder ignores it.
+  Before, it was reported as "unnecessarily quoted".
+
+### `Reader` fixes
+
 - Fixed a panic when `Close` is called on a zero-value `Reader`.
 - `Networks`, `NetworksWithin` and `Verify` now report a "cannot call ... on a
   closed database" error for a closed or zero-value `Reader`, as `Lookup`
-  does. `Verify` returns the error. The `Networks` and `NetworksWithin`
-  iterators yield one `Result` with the error when iteration starts, and
-  `Networks` reports the error as a call to `NetworksWithin`. Before, these
-  methods gave errors that looked like database corruption, such as "bounds
-  check failed during tree traversal".
-- Fixed the position of `mmdbdata.Decoder` after `ReadMap` or `ReadSlice`
-  reads a map or slice through a pointer. When the iteration ended or the
-  caller stopped it, the decoder was at the end of the pointed-to data, so the
-  next read on the same `Decoder` started at the wrong offset. That read
-  returned wrong data with no error, or it failed. The decoder is now after
-  the pointer, as with `SkipValue`. Each range of the same iterator starts at
-  the first entry and leaves the decoder at this position, unless the range
-  stops at an error from malformed data. After such an error, the position of
-  the decoder is not defined. It is also not defined when the caller stops a
-  range early and the rest of a map or slice that no pointer led to is
-  malformed.
-- `mmdbdata.NormalizeUnmarshalError` messages now name the kind of the
-  database value, for example "cannot unmarshal String into type uint16".
-  Before, the message also named an internal type: "cannot unmarshal String
-  (decoder.Kind) into type uint16". The `Value` field of the
-  `UnmarshalTypeError` changes in the same way. This also changes the errors
-  of `maxminddb-gen` decoders.
-- In reflection decoding into a Go map, an error for a map key or for a value
-  in the map now shortens a database key of more than 1,024 bytes in its
-  path. The path holds the start of the key and its length. The start is at
-  most 64 bytes. For a key of valid UTF-8, it ends at a character boundary.
-  Before, the path held the whole key, which could be more than 2 MiB for a
-  key that the payload allowance does not cover. A `maxminddb-gen` decoder
-  adds no path. It still puts the whole key in its error message.
-- An `UnmarshalTypeError` for a string or a byte slice of more than 1,024
-  bytes now holds the start of the value and its length, in its message and
-  in its `Value` field. Before, it held the whole value. This includes a
-  value of a named string or byte slice type, and an error from
-  `mmdbdata.NewUnmarshalTypeError`. A value that implements
-  `fmt.Formatter`, `error` or `fmt.Stringer` stays whole.
-- A map past the depth limit of 512 no longer calls the custom unmarshaler of
-  a key with a string kind. A key that is valid and within the payload
-  allowance now gets the depth error. Before, the decoder called the
-  unmarshaler first, so the unmarshaler ran and its error could replace the
-  depth error. A key of any other kind already got the depth error first.
+  does. The iterators yield one `Result` with the error. Before, these
+  methods gave errors that looked like database corruption.
+- `Verify` no longer decodes a large value again for each data record that
+  points to it. Before, a small database with many pointers to one large
+  value took seconds to verify. `Verify` still charges the value to the
+  limits of each record that points to it.
+
+### Error messages
+
+- These errors now hold the start of a value and its length when the value
+  is more than 1,024 bytes. Before, they held the whole value. `Verify`
+  measures the printed form of the value. The other two measure the value
+  itself.
+  - An `UnmarshalTypeError` for a string or a byte slice, in its message and
+    in its `Value` field. A value that implements `fmt.Formatter`, `error` or
+    `fmt.Stringer` stays whole.
+  - The path of a reflection decoding error for a map key or for a value in a
+    map. A `maxminddb-gen` decoder adds no path and still puts the whole key
+    in its message.
+  - The `Reader.Verify` error for data that the search tree does not point
+    to.
+- `mmdbdata.NormalizeUnmarshalError` messages no longer name an internal
+  type. For example, "cannot unmarshal String (decoder.Kind) into type
+  uint16" is now "cannot unmarshal String into type uint16". The `Value`
+  field of the `UnmarshalTypeError` changes in the same way. This also
+  changes the errors of `maxminddb-gen` decoders.
+- The `Open` error for a `node_count` that overflows the search tree size is
+  now "the MaxMind DB contains invalid metadata". Before, it was "database
+  tree size would overflow".
 
 ## 2.9.1 - 2026-11-15
 
