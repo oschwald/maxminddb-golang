@@ -16,7 +16,7 @@ go get -tool github.com/oschwald/maxminddb-golang/v2/maxminddb-gen
 `go.mod` then pins the module and declares the tool:
 
 ```go
-require github.com/oschwald/maxminddb-golang/v2 v2.9.1
+require github.com/oschwald/maxminddb-golang/v2 v2.10.0
 
 tool github.com/oschwald/maxminddb-golang/v2/maxminddb-gen
 ```
