@@ -1551,3 +1551,189 @@ func (v *TestCursorExported) UnmarshalMaxMindDBCursor(cursor Cursor) (Cursor, er
 	v.Value = "cursor:" + str
 	return next, err
 }
+
+// TestDecodeRootPromotedUnmarshalerNilEmbedded checks the destination of
+// Decode itself. Its unmarshaler comes through a nil embedded pointer, and
+// Decode must set the pointer before it calls the method.
+func TestDecodeRootPromotedUnmarshalerNilEmbedded(t *testing.T) {
+	var got struct{ *TestInnerExported }
+	d := New([]byte{0x41, 'x'})
+	require.NoError(t, d.Decode(0, &got))
+	require.Equal(t, &TestInnerExported{Value: "custom:x", custom: true}, got.TestInnerExported)
+
+	// The method fails on a map, and Decode resets the pointer that it set.
+	got.TestInnerExported = nil
+	d = New([]byte{0xe0})
+	require.Error(t, d.Decode(0, &got))
+	require.Nil(t, got.TestInnerExported)
+
+	// Decode does not reset a pointer that the caller set.
+	inner := &TestInnerExported{}
+	got.TestInnerExported = inner
+	d = New([]byte{0xe0})
+	require.Error(t, d.Decode(0, &got))
+	require.Same(t, inner, got.TestInnerExported)
+}
+
+// RootReplacingLegacy and RootReplacingCursor run replaceRootPointer and then
+// fail.
+type (
+	RootReplacingLegacy struct{ Marker int }
+	RootReplacingCursor struct{ Marker int }
+)
+
+var (
+	errRootReplacing   = errors.New("root unmarshaler failed")
+	replaceRootPointer func()
+)
+
+func (*RootReplacingLegacy) UnmarshalMaxMindDB(*Decoder) error {
+	replaceRootPointer()
+	return errRootReplacing
+}
+
+func (*RootReplacingCursor) UnmarshalMaxMindDBCursor(cursor Cursor) (Cursor, error) {
+	replaceRootPointer()
+	return cursor, errRootReplacing
+}
+
+type namedRootExported struct{ *TestInnerExported }
+
+// AmbiguousOuterExported declares the method and embeds two types that have
+// it, so the search for the declaring field gives up inside it.
+type AmbiguousOuterExported struct {
+	TestInnerExported
+	TestDirectExported
+
+	Value string
+}
+
+func (o *AmbiguousOuterExported) UnmarshalMaxMindDB(d *Decoder) error {
+	value, err := d.ReadString()
+	o.Value = value
+	return err
+}
+
+// selfHoldingExported can hold itself in its embedded interface.
+type selfHoldingExported struct{ Unmarshaler }
+
+func TestDecodeRootPromotedUnmarshalerCases(t *testing.T) {
+	t.Run("cursor unmarshaler", func(t *testing.T) {
+		var got struct{ *TestCursorExported }
+		d := New([]byte{0x41, 'x'})
+		require.NoError(t, d.Decode(0, &got))
+		require.Equal(t, &TestCursorExported{Value: "cursor:x"}, got.TestCursorExported)
+
+		got.TestCursorExported = nil
+		d = New([]byte{0xe0})
+		require.Error(t, d.Decode(0, &got))
+		require.Nil(t, got.TestCursorExported)
+	})
+
+	t.Run("replacement by a failing legacy unmarshaler stays", func(t *testing.T) {
+		var got struct{ *RootReplacingLegacy }
+		replacement := &RootReplacingLegacy{Marker: 7}
+		replaceRootPointer = func() { got.RootReplacingLegacy = replacement }
+		d := New([]byte{0x41, 'x'})
+		require.ErrorIs(t, d.Decode(0, &got), errRootReplacing)
+		require.Same(t, replacement, got.RootReplacingLegacy)
+	})
+
+	t.Run("replacement by a failing cursor unmarshaler stays", func(t *testing.T) {
+		var got struct{ *RootReplacingCursor }
+		replacement := &RootReplacingCursor{Marker: 7}
+		replaceRootPointer = func() { got.RootReplacingCursor = replacement }
+		d := New([]byte{0x41, 'x'})
+		require.ErrorIs(t, d.Decode(0, &got), errRootReplacing)
+		require.Same(t, replacement, got.RootReplacingCursor)
+	})
+
+	// The type of the embedded pointer declares the method and embeds a nil
+	// pointer to a type that has it too. Decode sets only the first pointer.
+	t.Run("type that declares the method and embeds one", func(t *testing.T) {
+		var got struct{ *TestDeclaringOuterExported }
+		d := New([]byte{0x41, 'x'})
+		require.NoError(t, d.Decode(0, &got))
+		require.NotNil(t, got.TestDeclaringOuterExported)
+		require.True(t, got.SawNil)
+		require.Nil(t, got.TestInnerExported)
+	})
+
+	t.Run("type that declares the method and embeds two", func(t *testing.T) {
+		var got struct{ *AmbiguousOuterExported }
+		d := New([]byte{0x41, 'x'})
+		require.NoError(t, d.Decode(0, &got))
+		require.Equal(t, "x", got.Value)
+	})
+
+	// Decode does not prepare a named type. The method runs on the nil
+	// pointer, as in earlier releases.
+	t.Run("named type", func(t *testing.T) {
+		var got namedRootExported
+		d := New([]byte{0x41, 'x'})
+		require.Panics(t, func() { _ = d.Decode(0, &got) })
+		require.Nil(t, got.TestInnerExported)
+	})
+}
+
+// selfEmbeddingExported embeds a pointer to its own type, so the search for
+// a promoted unmarshaler must stop at a bound.
+type selfEmbeddingExported struct {
+	*selfEmbeddingExported
+	*TestInnerExported
+}
+
+// TestAnonymousStructPromotedUnmarshalerUsesFieldsWhenUnsure checks unnamed
+// structs for which the decoder cannot call a promoted unmarshaler. It must
+// decode them by their fields. A string then gives a type error, and no
+// method runs on a nil receiver.
+func TestAnonymousStructPromotedUnmarshalerUsesFieldsWhenUnsure(t *testing.T) {
+	data := []byte{0xe1, 0x41, 'f', 0x41, 'x'} // {"f": "x"}
+
+	t.Run("nil cursor interface before a legacy unmarshaler", func(t *testing.T) {
+		var got struct {
+			F struct {
+				CursorUnmarshaler
+				TestInnerExported
+			} `maxminddb:"f"`
+		}
+		d := New(data)
+		require.ErrorContains(t, d.Decode(0, &got), "cannot unmarshal x (string) into type struct")
+		require.False(t, got.F.custom)
+	})
+
+	t.Run("nil cursor pointer before a legacy unmarshaler", func(t *testing.T) {
+		var got struct {
+			F struct {
+				*topLevelCursorUnmarshaler
+				TestInnerExported
+			} `maxminddb:"f"`
+		}
+		d := New(data)
+		require.ErrorContains(t, d.Decode(0, &got), "cannot unmarshal x (string) into type struct")
+		require.Nil(t, got.F.topLevelCursorUnmarshaler)
+		require.False(t, got.F.custom)
+	})
+
+	t.Run("interface that holds its own struct", func(t *testing.T) {
+		holder := &selfHoldingExported{}
+		holder.Unmarshaler = holder
+		var got struct {
+			F struct{ Unmarshaler } `maxminddb:"f"`
+		}
+		got.F.Unmarshaler = holder
+		d := New(data)
+		require.ErrorContains(t, d.Decode(0, &got), "cannot unmarshal x (string) into type struct")
+		require.Same(t, holder, got.F.Unmarshaler)
+	})
+
+	t.Run("struct that embeds a pointer to itself", func(t *testing.T) {
+		var got struct {
+			F struct{ selfEmbeddingExported } `maxminddb:"f"`
+		}
+		d := New(data)
+		require.ErrorContains(t, d.Decode(0, &got), "cannot unmarshal x (string) into type struct")
+		require.Nil(t, got.F.TestInnerExported)
+		require.Nil(t, got.F.selfEmbeddingExported.selfEmbeddingExported)
+	})
+}

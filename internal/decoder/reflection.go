@@ -11,6 +11,7 @@ import (
 	"slices"
 	"sync"
 	"sync/atomic"
+	"unsafe"
 
 	"github.com/oschwald/maxminddb-golang/v2/internal/maxminddbtag"
 	"github.com/oschwald/maxminddb-golang/v2/internal/mmdberrors"
@@ -101,15 +102,23 @@ func (d *ReflectionDecoder) Decode(offset uint, v any) error {
 
 	switch unmarshaler := v.(type) {
 	case CursorUnmarshaler:
+		pointer, target := prepareRootReceiver(rv)
 		_, err := (Cursor{
 			decoder: d.callbackDataDecoder(),
 			offset:  offset,
 		}).UnmarshalCursor(unmarshaler)
+		if err != nil {
+			resetRootReceiver(pointer, target)
+		}
 		return err
 	case Unmarshaler:
+		pointer, target := prepareRootReceiver(rv)
 		decoder := acquireDecoder(d.callbackDataDecoder(), offset)
 		err := unmarshaler.UnmarshalMaxMindDB(decoder)
 		releaseDecoder(decoder)
+		if err != nil {
+			resetRootReceiver(pointer, target)
+		}
 		return err
 	case *any:
 		result := addressableValue{Value: rv.Elem()}
@@ -137,6 +146,51 @@ func (d *ReflectionDecoder) Decode(offset uint, v any) error {
 	}
 
 	return d.decodeRootValue(offset, addressableValue{Value: rv.Elem()})
+}
+
+// prepareRootReceiver sets a nil embedded pointer of the unnamed struct that
+// rv points to when the unmarshaler of the struct comes through that pointer. Without it, Decode
+// calls the method on a nil receiver. It returns the pointer that it set and
+// the new target, so that Decode can reset the pointer when the method
+// fails. In every other case it changes nothing and returns no pointer, and
+// Decode calls the method as it did before.
+func prepareRootReceiver(rv reflect.Value) (reflect.Value, unsafe.Pointer) {
+	// Named types are the common case, so find them at low cost.
+	v := rv.Elem()
+	if v.Kind() != reflect.Struct || v.Type().PkgPath() != "" {
+		return reflect.Value{}, nil
+	}
+	return prepareUnnamedRootReceiver(v)
+}
+
+// prepareUnnamedRootReceiver is the slow part of prepareRootReceiver. Unlike
+// prepareUnnamedReceiver, it keeps the pointer that it set when a pointer
+// below it is nil. Decode calls the method in any case, and the type of the
+// first pointer may declare the method itself.
+func prepareUnnamedRootReceiver(v reflect.Value) (reflect.Value, unsafe.Pointer) {
+	// The first field of path is on the way even when the search gave up
+	// below it.
+	info := unmarshalerPromotion(v.Type())
+	if len(info.path) == 0 {
+		return reflect.Value{}, nil
+	}
+	field := v.Field(info.path[0])
+	if field.Kind() != reflect.Pointer || !field.IsNil() || !field.CanSet() {
+		return reflect.Value{}, nil
+	}
+	field.Set(reflect.New(field.Type().Elem()))
+	return field, field.UnsafePointer()
+}
+
+// resetRootReceiver sets pointer, which prepareRootReceiver set to target,
+// back to nil. The unmarshaler can replace the pointer before it returns an
+// error, and the replacement stays. The check compares addresses, so a
+// replacement with the same address does not stay. Values of no size can
+// share an address.
+func resetRootReceiver(pointer reflect.Value, target unsafe.Pointer) {
+	if pointer.IsValid() && pointer.UnsafePointer() == target {
+		pointer.SetZero()
+	}
 }
 
 // DecodeWithBudget supplies a fresh expansion budget for destinations that use
@@ -379,8 +433,8 @@ func (d *ReflectionDecoder) reserveExactPayload(size uint) error {
 // A skip does not check the size of a scalar against its kind, at any depth.
 // It checks only that the payload is inside the buffer. DataDecoder.nextValueOffset
 // follows the same rule, so reflection and generated decoders agree on scalar
-// sizes. They differ on unknown kinds: this skip rejects them inside a
-// container, and nextValueOffset does not.
+// sizes. They differ on unknown kinds: this skip rejects them at every
+// depth, and nextValueOffset does not.
 func (d *ReflectionDecoder) nextValueOffsetBudgeted(
 	offset uint,
 	numberToSkip uint,
@@ -1762,9 +1816,48 @@ func (d *ReflectionDecoder) decodeMap(
 			}
 		}
 
+		// A key unmarshaler can store a value that cannot be hashed in an
+		// interface field of the key. SetMapIndex panics for such a key.
+		// The check is here because the unmarshaler of the map value can
+		// change a key that it has a pointer to.
+		if customKey && !keyValue.Comparable() {
+			return 0, prependMapKey(
+				fmt.Errorf("map key of type %s cannot be hashed", keyType),
+				rawKey,
+			)
+		}
 		result.SetMapIndex(keyValue.Value, elemValue.Value)
 	}
 	return offset, nil
+}
+
+// classifyMapKey reports how decodeMap handles a key of keyType.
+//
+// customKey means that decodeMap charges the key and calls the unmarshaler
+// of the key type directly. The cheap kind tests come first, so a string key
+// pays for no reflect or cache lookup. budgetPointerKey
+// means that decodeMap checks a pointer key against the payload allowance
+// before decodeValue, and charges the key after it.
+func classifyMapKey(
+	keyType reflect.Type,
+	keyKind reflect.Kind,
+	size uint,
+	depth int,
+) (customKey, budgetPointerKey bool) {
+	switch {
+	case keyType == stringType, keyKind == reflect.Interface:
+		return false, false
+	case keyKind == reflect.Pointer:
+		return false, budgetsPointerKey(keyType, size, depth)
+	default:
+		// Past the depth limit, the decoder returns the depth error before
+		// it calls the unmarshaler. A key of a string kind gets the error
+		// from the map value, after decodeMap validates and charges the
+		// key as a plain string. Any other key gets it from decodeValue.
+		return depth <= maximumDataStructureDepth &&
+			reflect.PointerTo(keyType).NumMethod() != 0 &&
+			mayImplementUnmarshaler(keyType), false
+	}
 }
 
 func (d *ReflectionDecoder) decodeBudgetedStringKey(offset uint) (string, uint, error) {
@@ -1799,35 +1892,6 @@ func (d *ReflectionDecoder) unmarshalValidatedMapKey(
 	err := unmarshaler.UnmarshalMaxMindDB(decoder)
 	releaseDecoder(decoder)
 	return err
-}
-
-// classifyMapKey reports how decodeMap handles a key of keyType.
-//
-// customKey means that decodeMap charges the key and calls the unmarshaler
-// of the key type directly. The cheap kind tests come first, so a string key
-// pays for no reflect or cache lookup. budgetPointerKey
-// means that decodeMap checks a pointer key against the payload allowance
-// before decodeValue, and charges the key after it.
-func classifyMapKey(
-	keyType reflect.Type,
-	keyKind reflect.Kind,
-	size uint,
-	depth int,
-) (customKey, budgetPointerKey bool) {
-	switch {
-	case keyType == stringType, keyKind == reflect.Interface:
-		return false, false
-	case keyKind == reflect.Pointer:
-		return false, budgetsPointerKey(keyType, size, depth)
-	default:
-		// Past the depth limit, the decoder returns the depth error before
-		// it calls the unmarshaler. A key of a string kind gets the error
-		// from the map value, after decodeMap validates and charges the
-		// key as a plain string. Any other key gets it from decodeValue.
-		return depth <= maximumDataStructureDepth &&
-			reflect.PointerTo(keyType).NumMethod() != 0 &&
-			mayImplementUnmarshaler(keyType), false
-	}
 }
 
 // budgetsPointerKey reports whether decodeMap applies the payload allowance
@@ -2063,8 +2127,10 @@ func (d *ReflectionDecoder) decodeStructWithFields(
 		fieldValue := addressableValue{
 			Value: result.Field(fieldInfo.index0),
 		}
-		// The outermost embedded pointer that this field allocated.
+		// The outermost embedded pointer that this field allocated, and the
+		// value that the decoder allocated for it.
 		var newEmbedded reflect.Value
+		var newEmbeddedTarget unsafe.Pointer
 		if len(fieldInfo.index) != 0 {
 			fieldValue, newEmbedded, err = d.resolveEmbeddedStructField(
 				offset,
@@ -2075,6 +2141,7 @@ func (d *ReflectionDecoder) decodeStructWithFields(
 			if err != nil {
 				return 0, err
 			}
+			newEmbeddedTarget = pointerTarget(newEmbedded)
 		}
 
 		// Dispatch on the precomputed strategy. Embedded fields (len(index) > 0)
@@ -2147,9 +2214,14 @@ func (d *ReflectionDecoder) decodeStructWithFields(
 			offset, err = d.decodeValueSkipUnmarshaler(offset, fieldValue, depth)
 		}
 		if err != nil {
-			// Reset an embedded pointer that this field allocated.
-			if newEmbedded.IsValid() {
-				newEmbedded.SetZero()
+			// Reset an embedded pointer that this field allocated. A custom
+			// unmarshaler can replace that pointer before it returns the
+			// error, and the replacement stays. A replacement of a pointer
+			// inside the allocated struct does not, and neither does a
+			// replacement with the same address. Values of no size can share
+			// an address.
+			if pointerTarget(newEmbedded) == newEmbeddedTarget {
+				resetPointer(newEmbedded)
 			}
 			return 0, mmdberrors.PrependPath(err, string(key))
 		}
@@ -2209,9 +2281,28 @@ func (d *ReflectionDecoder) resolveEmbeddedStructField(
 }
 
 // unsettableEmbeddedPointerError returns the error for a nil embedded pointer
-// to an unexported struct, which reflection cannot set.
+// that reflection cannot set, because the embedded field is unexported. The
+// name of the field is the name of its type or of an alias. The struct type
+// itself can be exported, as for an unexported alias of big.Int, so the
+// message does not call the type unexported.
 func unsettableEmbeddedPointerError(structType reflect.Type) error {
-	return fmt.Errorf("cannot set embedded pointer to unexported struct type %s", structType)
+	return fmt.Errorf("cannot set unexported embedded pointer to struct type %s", structType)
+}
+
+// pointerTarget returns the value that pointer points to, or nil for an
+// invalid pointer.
+func pointerTarget(pointer reflect.Value) unsafe.Pointer {
+	if !pointer.IsValid() {
+		return nil
+	}
+	return pointer.UnsafePointer()
+}
+
+// resetPointer sets pointer to nil, unless pointer is invalid.
+func resetPointer(pointer reflect.Value) {
+	if pointer.IsValid() {
+		pointer.SetZero()
+	}
 }
 
 func (d *ReflectionDecoder) skipStructFieldValue(offset uint) (uint, error) {
@@ -2925,8 +3016,9 @@ func mayImplementUnmarshalerNamed(t reflect.Type, kind reflect.Kind, named bool)
 // embedded field. Go runs such a method on the embedded field that declares
 // it, so a nil embedded pointer or interface on the way to that field would be
 // a nil receiver. Decode does not use the function for the value passed to
-// it, which it has always given to such a method directly. Named types are
-// left as they are, so callers check for one first.
+// it. Decode calls such a method in any case, and prepareRootReceiver sets
+// the first pointer for it. Named types are left as they are, so callers
+// check for one first.
 //
 // When no embedded pointer or interface that could be on the way is nil, the
 // function changes nothing and returns true. Otherwise, when it knows the way
@@ -3054,7 +3146,9 @@ type promotionInfo struct {
 	name string
 	// path holds the field indexes to the embedded field whose type declares
 	// the method, when known is true. The way to the method may stop at an
-	// earlier field of path, whose type declares the method too.
+	// earlier field of path, whose type declares the method too. When known
+	// is false, path holds the fields that the search found before it gave
+	// up. The way to the method still goes through the first of them.
 	path []int
 	// risky holds the paths to every embedded pointer or interface field that
 	// the method could come through. It is complete only when the search
@@ -3155,10 +3249,10 @@ func knownPromotionPath(t reflect.Type, name string) ([]int, bool) {
 			path = append(path, candidates[0])
 			current = inner
 		default:
-			return nil, false
+			return path, false
 		}
 	}
-	return nil, false
+	return path, false
 }
 
 func riskyPromotionFields(t reflect.Type, name string) ([][]int, bool) {

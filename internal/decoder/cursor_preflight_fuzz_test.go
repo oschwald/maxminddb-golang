@@ -41,8 +41,17 @@ type preflightWalker struct {
 }
 
 // walk reads the value at c and returns its successor. validated is true when
-// the preflight of an enclosing large container succeeded.
+// the preflight of an enclosing large container succeeded. Every cursor call
+// on a value inside such a container must then succeed.
 func (w *preflightWalker) walk(c Cursor, validated bool) (Cursor, error) {
+	next, err := w.walkValue(c, validated)
+	if err != nil && validated && !errors.Is(err, errPreflightWalkBudget) {
+		w.t.Fatalf("value at %d failed inside a validated container: %v", c.offset, err)
+	}
+	return next, err
+}
+
+func (w *preflightWalker) walkValue(c Cursor, validated bool) (Cursor, error) {
 	w.budget--
 	if w.budget <= 0 {
 		return Cursor{}, errPreflightWalkBudget
@@ -59,9 +68,6 @@ func (w *preflightWalker) walk(c Cursor, validated bool) (Cursor, error) {
 		}
 		size, err := values.Size()
 		if err != nil {
-			if validated {
-				w.t.Fatalf("slice at %d failed inside a validated container: %v", c.offset, err)
-			}
 			return Cursor{}, err
 		}
 		validated = validated || size >= containerPreflightValueCount
@@ -69,7 +75,7 @@ func (w *preflightWalker) walk(c Cursor, validated bool) (Cursor, error) {
 		for {
 			_, value, ok := values.Next(next)
 			if !ok {
-				return values.End()
+				return w.end(c, validated, values.End)
 			}
 			if next, err = w.walk(value, validated); err != nil {
 				return Cursor{}, err
@@ -78,9 +84,6 @@ func (w *preflightWalker) walk(c Cursor, validated bool) (Cursor, error) {
 	case KindMap:
 		entries, err := c.Map()
 		if err != nil {
-			if validated {
-				w.t.Fatalf("map at %d failed inside a validated container: %v", c.offset, err)
-			}
 			return Cursor{}, err
 		}
 		validated = validated || entries.Size()*2 >= containerPreflightValueCount
@@ -88,7 +91,7 @@ func (w *preflightWalker) walk(c Cursor, validated bool) (Cursor, error) {
 		for {
 			_, value, ok := entries.Next(next)
 			if !ok {
-				return entries.End()
+				return w.end(c, validated, entries.End)
 			}
 			if next, err = w.walk(value, validated); err != nil {
 				return Cursor{}, err
@@ -97,4 +100,18 @@ func (w *preflightWalker) walk(c Cursor, validated bool) (Cursor, error) {
 	default:
 		return c.Skip()
 	}
+}
+
+// end returns the successor of the container at c. validated is true when
+// the preflight of that container or of an enclosing one succeeded.
+func (w *preflightWalker) end(
+	c Cursor,
+	validated bool,
+	end func() (Cursor, error),
+) (Cursor, error) {
+	next, err := end()
+	if err != nil && validated {
+		w.t.Fatalf("container at %d has no end after its preflight: %v", c.offset, err)
+	}
+	return next, err
 }

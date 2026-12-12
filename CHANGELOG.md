@@ -43,7 +43,13 @@
   way is nil. An unexported embedded field of such an anonymous struct
   type, as through a type alias, also uses default struct decoding. When the
   value passed to `Decode` has the method itself, `Decode` calls it directly,
-  as before. Named struct types are unchanged.
+  as before, with one change. If the method comes through a nil embedded
+  pointer of the anonymous struct itself, `Decode` now sets that pointer
+  first. Before, it called the method on a nil receiver. `Decode` cannot set
+  an unexported embedded pointer, so the caller must still set that one. If
+  the method returns an error, `Decode` sets the pointer back to nil, unless
+  the method put a value with another address in it. Named struct types are
+  unchanged.
 - The decoder now follows at most 100 pointers to reach the destination of
   one value, and returns an error after that. Before, a destination whose
   pointers form a cycle made decoding run without end, and some such
@@ -110,7 +116,9 @@
   that is not encoded as the type that the specification requires, such as a
   `record_size` stored as a 32-bit unsigned integer. Before, `Verify` checked
   only the decoded values, so it could not tell a key that is not present
-  from a zero value. `Open` and `OpenBytes` are unchanged.
+  from a zero value. `Open` and `OpenBytes` do not make these checks. They do
+  reject a database with no `binary_format_major_version`, `ip_version` or
+  `record_size`, because a key that is not present reads as zero.
 - `maxminddb-gen` now rejects an `-output` path that the package build would
   not compile: a file outside the current package directory, a file without a
   `.go` extension, a `_test.go` file, a file whose name starts with `.` or
@@ -118,7 +126,9 @@
   current build. Before, generation wrote the file and reported success, and
   the package silently used reflection instead of the generated decoders.
   Input files whose names start with `.` or `_` are also rejected, because
-  the Go build ignores them.
+  the Go build ignores them. This breaks a command that writes the output to
+  another directory, for example to compare it with the committed file. Write
+  the output in the package directory and compare it with `git diff`.
 - Fixed `maxminddb-gen` failing on packages that declare a name used by a
   generated local variable or parameter, such as `key`, `next`, `err` or
   `cursor`, when a field type needs that name. Generated locals now avoid
@@ -136,9 +146,12 @@
   after an escaped quote is now an error. Before, reflection replaced the
   invalid bytes with U+FFFD. Invalid UTF-8 in a tag with another key that
   ends in `maxminddb`, such as `xmaxminddb`, is no longer an error.
-  `maxminddb-gen` now ignores a `maxminddb` tag that follows a tag with
-  another key that has no `:"` after the key or no closing quote, as
-  reflection does. `go vet` reports these malformed tags.
+  `maxminddb-gen` now returns an error for a `maxminddb` tag that follows a
+  tag with another key that has no `:"` after the key or no closing quote,
+  such as `json:name maxminddb:"name"`. This includes a `maxminddb` tag that
+  is itself malformed, such as `json:name maxminddb:name`. Reflection ignores
+  such a `maxminddb` tag and uses the Go field name, so a generated decoder
+  would read another key than the tag names. `go vet` reports these malformed tags.
 - A single-quoted name, option, or option value in a `maxminddb` tag is now an
   error when an escape in it produces invalid UTF-8, such as `'\xff'`. Before,
   reflection and `maxminddb-gen` accepted a field name that no database key
@@ -177,7 +190,19 @@
 - A failed decode of a field in an embedded pointer struct no longer leaves
   the embedded pointer that the decoder allocated for that field. The decoder
   resets the pointer to nil. This includes the error for a nil embedded
-  pointer to an unexported struct.
+  pointer to an unexported struct. If a custom unmarshaler put another value
+  in that pointer before it returned the error, that value stays. The decoder
+  still resets the pointer when the unmarshaler changed only a pointer inside
+  the allocated struct. It compares addresses, so it also resets a
+  replacement that has the address of the allocated struct. Two values of a
+  type with no size can share an address.
+- Decoding into a map now returns an error when the custom unmarshaler of
+  the key type leaves a key that cannot be hashed, such as a struct key with
+  a byte slice in an interface field. Before, decoding panicked.
+- The `Reader.Verify()` error for data that the search tree does not point
+  to now shortens the text of the value when that text is more than 1,024
+  bytes. The error holds the start of the text and its length. Before, the
+  error held the whole text.
 - Reflection decoding now rejects a database pointer at depth 512 for a
   `string` field with a `maxsize` tag, as it does for a `string` field
   without the tag.

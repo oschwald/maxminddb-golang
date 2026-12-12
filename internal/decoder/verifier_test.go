@@ -499,22 +499,25 @@ func TestDataVerifierMatchesReflectionDecoderAtDepthLimit(t *testing.T) {
 	}
 }
 
+// walkDataSection checks the records in data as VerifyDataSection does, and
+// returns the verifier.
+func walkDataSection(t *testing.T, data []byte) *dataVerifier {
+	t.Helper()
+	d := New(data)
+	verifier := &dataVerifier{decoder: &d, targets: map[uint32]verifiedTarget{}}
+	for offset := uint(0); offset < uint(len(data)); {
+		next, err := verifier.record(offset)
+		require.NoError(t, err)
+		offset = next
+	}
+	return verifier
+}
+
 func TestDataVerifierWalksSharedTargetOnce(t *testing.T) {
 	// An array of 16384 empty uint16 values at 0.
 	shared := append([]byte{0x1e, 0x04, 0x3e, 0xe3}, bytes.Repeat([]byte{0xa0}, 16384)...)
 
-	// walk checks the records in data and returns the verifier.
-	walk := func(t *testing.T, data []byte) *dataVerifier {
-		t.Helper()
-		d := New(data)
-		verifier := &dataVerifier{decoder: &d, targets: map[uint32]verifiedTarget{}}
-		for offset := uint(0); offset < uint(len(data)); {
-			next, err := verifier.record(offset)
-			require.NoError(t, err)
-			offset = next
-		}
-		return verifier
-	}
+	walk := walkDataSection
 
 	t.Run("same depth", func(t *testing.T) {
 		data := slices.Clone(shared)
@@ -591,24 +594,29 @@ func TestVerifyDataSectionDecodesSharedTargetOnce(t *testing.T) {
 		name   string
 		shared []byte
 		record []byte
+		walks  uint
 	}{
-		{name: "top-level pointer", shared: large(0x9f, 0), record: []byte{0x20, 0x00}},
+		{name: "top-level pointer", shared: large(0x9f, 0), record: []byte{0x20, 0x00}, walks: 1},
 		{
 			name:   "pointer in array",
 			shared: large(0x9f, 0),
 			record: []byte{0x01, 0x04, 0x20, 0x00},
+			walks:  1,
 		},
 		{
 			name:   "pointer in map",
 			shared: large(0x9f, 0),
 			record: []byte{0xe1, 0x41, 'a', 0x20, 0x00},
+			walks:  1,
 		},
 		{
 			name:   "pointer as map key",
 			shared: large(0x5f, 'a'),
 			record: []byte{0xe1, 0x20, 0x00, 0x00, 0x07},
+			// The verifier checks a key pointer as a key, with no walk.
+			walks: 0,
 		},
-		{name: "pointer to array", shared: array, record: []byte{0x20, 0x00}},
+		{name: "pointer to array", shared: array, record: []byte{0x20, 0x00}, walks: 1},
 	}
 
 	for _, tt := range tests {
@@ -620,13 +628,16 @@ func TestVerifyDataSectionDecodesSharedTargetOnce(t *testing.T) {
 				data = append(data, tt.record...)
 			}
 			d := New(data)
-
 			var before, after runtime.MemStats
 			runtime.ReadMemStats(&before)
-			require.NoError(t, d.VerifyDataSection(offsets))
+			walks, err := d.verifyDataSection(offsets)
 			runtime.ReadMemStats(&after)
+			require.NoError(t, err)
 
-			// Before the fix, each record decoded the shared value again.
+			// Before the fix, each record walked the shared value again.
+			require.Equal(t, tt.walks, walks)
+			// The walk count does not show a copy of the value, as for a
+			// key that the verifier decodes for each record.
 			require.Less(t, after.TotalAlloc-before.TotalAlloc, uint64(8<<20))
 		})
 	}
@@ -815,13 +826,9 @@ func TestVerifyDataSectionDecodesSharedTargetOnceAtEachDepth(t *testing.T) {
 		data = append(data, 0x20, 0x00)
 	}
 	d := New(data)
-
-	var before, after runtime.MemStats
-	runtime.ReadMemStats(&before)
-	require.NoError(t, d.VerifyDataSection(offsets))
-	runtime.ReadMemStats(&after)
-
-	require.Less(t, after.TotalAlloc-before.TotalAlloc, uint64(8<<20))
+	walks, err := d.verifyDataSection(offsets)
+	require.NoError(t, err)
+	require.Equal(t, uint(1), walks)
 }
 
 func TestVerifyDataSectionShowsValueOfUnreferencedPointer(t *testing.T) {
@@ -1054,5 +1061,17 @@ func TestVerifyNestedErrorHasOneOffset(t *testing.T) {
 		VerifyMetadata(append([]byte{0xe0}, record...)),
 		"invalid value after the metadata map "+
 			"(path /a/0: unexpected end of database) at offset of 1",
+	)
+}
+
+func TestVerifyDataSectionShortensUnreferencedValue(t *testing.T) {
+	// A string of 1,025 bytes at 0 that is not a target.
+	data := append([]byte{0x5e, 0x02, 0xe4}, bytes.Repeat([]byte{'a'}, 1025)...)
+	d := New(data)
+	require.EqualError(
+		t,
+		d.VerifyDataSection(map[uint]struct{}{}),
+		"found data ("+strings.Repeat("a", 64)+"...(1025 bytes)) at 0 that the search tree "+
+			"does not point to",
 	)
 }

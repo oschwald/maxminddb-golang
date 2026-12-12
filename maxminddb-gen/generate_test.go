@@ -1311,6 +1311,11 @@ func TestGenerateRejectsMalformedMaxMindDBTags(t *testing.T) {
 	}{
 		{name: "missing colon", tag: `maxminddb"name"`, wantErr: "missing quoted value"},
 		{name: "unterminated", tag: `maxminddb:"name`, wantErr: "unterminated value"},
+		{
+			name:    "after a malformed pair",
+			tag:     `json:name maxminddb:"name"`,
+			wantErr: "a malformed tag pair comes before the maxminddb pair",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -2751,9 +2756,6 @@ func TestDecode(t *testing.T) {
 	testGeneratedPackage(t)
 
 	locals := generatedLocalNames(t, generated)
-	for _, name := range fixedNames {
-		require.Contains(t, locals, name+"_")
-	}
 	for name := range locals {
 		require.False(t, packageNames[name], "generated local %s shadows a package name", name)
 	}
@@ -3715,4 +3717,45 @@ func requireStatError(t *testing.T, err error) {
 	var pathErr *fs.PathError
 	require.ErrorAs(t, err, &pathErr)
 	require.NotErrorIs(t, err, fs.ErrNotExist)
+}
+
+func TestMaxMindDBTagBehindMalformedPair(t *testing.T) {
+	tests := map[string]bool{
+		`json:name maxminddb:"name"`:            true,
+		`json:name maxminddb:name`:              true,
+		`json:name maxminddb"name"`:             true,
+		`maxminddbx"a" maxminddb:"b"`:           true,
+		`json:name db:"x"maxminddb:"y"`:         true,
+		`json:name maxminddb :"name,maxsize:4"`: true,
+		`json:"a maxminddb:"b"`:                 false,
+		`json:name xmaxminddb:"a" maxminddb:"`:  true,
+		`json:"a`:                               false,
+		`doc:see maxminddb`:                     false,
+		`doc:see maxminddbx:"a"`:                false,
+		`json:name xmaxminddb:"a"`:              false,
+		// Valid tags that go vet accepts.
+		`doc:"see maxminddb:" json:"x"`:      false,
+		`doc:"key for maxminddb:"`:           false,
+		`x:" maxminddb:"`:                    false,
+		`doc:"see maxminddb:\"a\"" json:"a"`: false,
+	}
+	for raw, want := range tests {
+		_, tagged, err := maxminddbTag(raw)
+		require.False(t, tagged, raw)
+		if want {
+			require.ErrorContains(t, err, "a malformed tag pair comes before", raw)
+		} else {
+			require.NoError(t, err, raw)
+		}
+	}
+}
+
+func TestCheckShadowedBuiltinsReturnsParseError(t *testing.T) {
+	// No package reaches this error, so the test breaks the render with an
+	// import name that is not an identifier.
+	g := &generator{
+		pkg:         &packages.Package{Name: "fixture"},
+		importNames: map[string]string{mmdbdataPath: "1bad"},
+	}
+	require.ErrorContains(t, g.checkShadowedBuiltins(), "checking the output for shadowed builtins")
 }

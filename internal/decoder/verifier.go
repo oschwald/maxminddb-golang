@@ -1,6 +1,7 @@
 package decoder
 
 import (
+	"fmt"
 	"reflect"
 	"unicode/utf8"
 
@@ -123,6 +124,13 @@ func VerifyMetadataKeys(buffer []byte) error {
 // its own budget for each such container, and the container is at least
 // containerPreflightValueCount bytes long.
 func (d *ReflectionDecoder) VerifyDataSection(offsets map[uint]struct{}) error {
+	_, err := d.verifyDataSection(offsets)
+	return err
+}
+
+// verifyDataSection is VerifyDataSection. It also returns the number of
+// pointer target walks, for tests.
+func (d *ReflectionDecoder) verifyDataSection(offsets map[uint]struct{}) (uint, error) {
 	pointerCount := len(offsets)
 	verifier := dataVerifier{decoder: d, targets: map[uint32]verifiedTarget{}}
 
@@ -131,10 +139,10 @@ func (d *ReflectionDecoder) VerifyDataSection(offsets map[uint]struct{}) error {
 	for offset < bufferLen {
 		newOffset, err := verifier.record(offset)
 		if err != nil {
-			return d.decodeRecordError(offset, err)
+			return 0, d.decodeRecordError(offset, err)
 		}
 		if newOffset <= offset {
-			return mmdberrors.NewInvalidDatabaseError(
+			return 0, mmdberrors.NewInvalidDatabaseError(
 				"data section offset unexpectedly went from %v to %v",
 				offset,
 				newOffset,
@@ -146,11 +154,12 @@ func (d *ReflectionDecoder) VerifyDataSection(offsets map[uint]struct{}) error {
 			rv := addressableValue{Value: reflect.ValueOf(&data).Elem()}
 			bounded := newBudgetedDecoder(d)
 			if _, err := bounded.decodeValue(offset, rv, 0); err != nil {
-				return newDecodingErrorAt(withoutUnsetOffset(err), offset)
+				return 0, newDecodingErrorAt(withoutUnsetOffset(err), offset)
 			}
-			return mmdberrors.NewInvalidDatabaseError(
-				"found data (%v) at %v that the search tree does not point to",
-				data,
+			// The value comes from the database and can be megabytes long.
+			return 0, mmdberrors.NewInvalidDatabaseError(
+				"found data (%s) at %v that the search tree does not point to",
+				mmdberrors.ShortenText(fmt.Sprint(data)),
 				offset,
 			)
 		}
@@ -158,7 +167,7 @@ func (d *ReflectionDecoder) VerifyDataSection(offsets map[uint]struct{}) error {
 	}
 
 	if offset != bufferLen {
-		return mmdberrors.NewInvalidDatabaseError(
+		return 0, mmdberrors.NewInvalidDatabaseError(
 			"unexpected data at the end of the data section (last offset: %v, end: %v)",
 			offset,
 			bufferLen,
@@ -167,7 +176,7 @@ func (d *ReflectionDecoder) VerifyDataSection(offsets map[uint]struct{}) error {
 
 	starts, err := d.verifyFields(bufferLen, "data section")
 	if err != nil {
-		return err
+		return 0, err
 	}
 	// Report the lowest bad target, so that the error is the same on each run.
 	var missing int
@@ -185,35 +194,22 @@ func (d *ReflectionDecoder) VerifyDataSection(offsets map[uint]struct{}) error {
 	if bad != bufferLen {
 		record, err := d.recordStart(bad)
 		if err != nil {
-			return err
+			return 0, err
 		}
-		return mmdberrors.NewInvalidDatabaseError(
+		return 0, mmdberrors.NewInvalidDatabaseError(
 			"search tree points into the middle of a field in the data record at %v (offset %v)",
 			record,
 			bad,
 		)
 	}
 	if missing != 0 {
-		return mmdberrors.NewInvalidDatabaseError(
+		return 0, mmdberrors.NewInvalidDatabaseError(
 			"found %v pointers (of %v) in the search tree that we did not see in the data section",
 			missing,
 			pointerCount,
 		)
 	}
-	return nil
-}
-
-// decodeRecordError returns the error for a record that the verifier
-// rejected. It decodes the record, because the decoder reports the path of
-// the bad value.
-func (d *ReflectionDecoder) decodeRecordError(offset uint, verifyErr error) error {
-	var data any
-	rv := addressableValue{Value: reflect.ValueOf(&data).Elem()}
-	bounded := newBudgetedDecoder(d)
-	if _, err := bounded.decodeValue(offset, rv, 0); err != nil {
-		return newDecodingErrorAt(withoutUnsetOffset(err), offset)
-	}
-	return newDecodingErrorAt(verifyErr, offset)
+	return verifier.walks, nil
 }
 
 // maxRepeatedCost is the largest cost, in budget bytes, of a pointer target
@@ -387,6 +383,19 @@ func (v *dataVerifier) reservePayload(size uint) error {
 	}
 	v.payload -= uint32(size)
 	return nil
+}
+
+// decodeRecordError returns the error for a record that the verifier
+// rejected. It decodes the record, because the decoder reports the path of
+// the bad value.
+func (d *ReflectionDecoder) decodeRecordError(offset uint, verifyErr error) error {
+	var data any
+	rv := addressableValue{Value: reflect.ValueOf(&data).Elem()}
+	bounded := newBudgetedDecoder(d)
+	if _, err := bounded.decodeValue(offset, rv, 0); err != nil {
+		return newDecodingErrorAt(withoutUnsetOffset(err), offset)
+	}
+	return newDecodingErrorAt(verifyErr, offset)
 }
 
 // recordStart returns the start of the top-level value that contains offset.

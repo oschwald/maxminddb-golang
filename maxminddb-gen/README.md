@@ -103,9 +103,12 @@ Non-embedded fields tagged `maxminddb:"-"` are ignored. Fields without a tag,
 or with an explicit empty tag, use their Go field name, matching reflection
 decoding.
 
-Tag options follow the comma-separated `encoding/json/v2` grammar, with one
-difference: a single-quoted option that does not start with a letter or `_`,
-such as `'123'`, is an unknown option. Unknown options are ignored. The
+Tag options are separated by commas, as in `encoding/json/v2`. An option is
+a Go identifier or a single-quoted string, such as `'123'` or
+`'future-option'`. A single-quoted identifier, such as `'future'`, is an
+error. An unknown option can have a value after a colon, such as `future:1`.
+Unknown options are ignored. `encoding/json/v2` in Go 1.27 rejects a
+single-quoted option and an unknown option with a value. The
 `maxsize:N` option can be applied to maps, MMDB arrays decoded into slices,
 strings, and bytes:
 
@@ -162,7 +165,7 @@ returns an error if more than 32 maps or arrays of 1,024 or more values are
 nested in each other, with no pointer between them, inside the checked map or
 array. A smaller map or array between two of them does not reset the count. A
 container that the walk reaches through a pointer, and each container inside
-it, counts toward the 32,768-value allowance instead. The pointer that leads
+it, count toward the 32,768-value allowance instead. The pointer that leads
 to the checked map or array is not part of the walk. Calling
 `Reader.Verify` before decoding provides a complete-database validation
 boundary for untrusted database files.
