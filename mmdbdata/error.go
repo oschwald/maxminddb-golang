@@ -31,7 +31,7 @@ func NewUnmarshalTypeError[T any](value any) error {
 }
 
 // NormalizeUnmarshalError converts a direct cursor kind mismatch to the same
-// public UnmarshalTypeError category used by reflection decoding into T. It
+// maxminddb.UnmarshalTypeError that reflection decoding into T returns. It
 // preserves direct offset context and leaves nested error chains unchanged.
 func NormalizeUnmarshalError[T any](err error) error {
 	switch direct := err.(type) { //nolint:errorlint // Only direct mismatches are normalized.

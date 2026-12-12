@@ -29,7 +29,7 @@ var (
 	allIPv6 = netip.MustParsePrefix("::/0")
 )
 
-// NetworksOption are options for Networks and NetworksWithin.
+// NetworksOption configures [Reader.Networks] and [Reader.NetworksWithin].
 type NetworksOption func(*networkOptions)
 
 // IncludeAliasedNetworks is an option for Networks and NetworksWithin
@@ -50,9 +50,7 @@ func IncludeNetworksWithoutData() NetworksOption {
 }
 
 // SkipEmptyValues is an option for Networks and NetworksWithin that makes
-// them skip networks whose data is an empty map or empty array. This is
-// useful for databases that store empty maps or arrays for records without
-// meaningful data, allowing iteration over only records with actual content.
+// them skip networks whose data is an empty map or empty array.
 func SkipEmptyValues() NetworksOption {
 	return func(networks *networkOptions) {
 		networks.skipEmptyValues = true
@@ -69,6 +67,9 @@ func SkipEmptyValues() NetworksOption {
 //
 // Networks without data are excluded by default. To include them, use
 // [IncludeNetworksWithoutData].
+//
+// Check each Result for an error. A closed or zero-value Reader yields one
+// Result with an error.
 func (r *Reader) Networks(options ...NetworksOption) iter.Seq[Result] {
 	if r.Metadata.IPVersion == 6 {
 		return r.NetworksWithin(allIPv6, options...)
@@ -85,12 +86,16 @@ func (r *Reader) Networks(options ...NetworksOption) iter.Seq[Result] {
 // [IncludeAliasedNetworks] option.
 //
 // If the provided prefix is contained within a network in the database, the
-// iterator will iterate over exactly one network, the containing network.
+// iterator will iterate over exactly one network, the containing network, if
+// the options do not exclude that network.
 // A prefix inside an alias of the IPv4 subtree is an exception. For such a
 // prefix, the iterator has no networks unless [IncludeAliasedNetworks] is set.
 //
 // Networks without data are excluded by default. To include them, use
 // [IncludeNetworksWithoutData].
+//
+// Check each Result for an error. A closed or zero-value Reader and an
+// invalid prefix yield one Result with an error.
 func (r *Reader) NetworksWithin(prefix netip.Prefix, options ...NetworksOption) iter.Seq[Result] {
 	return func(yield func(Result) bool) {
 		if r.buffer == nil {
