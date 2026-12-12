@@ -1,6 +1,6 @@
 # Changes
 
-## Unreleased
+## 2.10.0 - 2026-12-12
 
 ### Before you upgrade
 
