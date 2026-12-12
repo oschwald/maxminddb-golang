@@ -645,14 +645,17 @@ func TestReadMapAndReadSliceIteratorReuse(t *testing.T) {
 }
 
 // openMapRange calls ReadMap once. The returned function ranges the iterator
-// from that call. It reads each value if readValues is true.
+// from that call. It reads each value if readValues is true. Each range must
+// yield the one entry of the map.
 func openMapRange(t *testing.T, decoder *Decoder) func(*testing.T, bool) {
 	t.Helper()
 	mapIter, _, err := decoder.ReadMap()
 	require.NoError(t, err)
 	return func(t *testing.T, readValues bool) {
 		t.Helper()
+		yields := 0
 		for key, iterErr := range mapIter {
+			yields++
 			require.NoError(t, iterErr)
 			require.Equal(t, "a", string(key))
 			if readValues {
@@ -661,18 +664,22 @@ func openMapRange(t *testing.T, decoder *Decoder) func(*testing.T, bool) {
 				require.Equal(t, uint16(1), value)
 			}
 		}
+		require.Equal(t, 1, yields)
 	}
 }
 
 // openSliceRange calls ReadSlice once. The returned function ranges the
-// iterator from that call. It reads each value if readValues is true.
+// iterator from that call. It reads each value if readValues is true. Each
+// range must yield the one element of the slice.
 func openSliceRange(t *testing.T, decoder *Decoder) func(*testing.T, bool) {
 	t.Helper()
 	sliceIter, _, err := decoder.ReadSlice()
 	require.NoError(t, err)
 	return func(t *testing.T, readValues bool) {
 		t.Helper()
+		yields := 0
 		for iterErr := range sliceIter {
+			yields++
 			require.NoError(t, iterErr)
 			if readValues {
 				value, err := decoder.ReadUint16()
@@ -680,6 +687,7 @@ func openSliceRange(t *testing.T, decoder *Decoder) func(*testing.T, bool) {
 				require.Equal(t, uint16(1), value)
 			}
 		}
+		require.Equal(t, 1, yields)
 	}
 }
 

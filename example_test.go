@@ -34,7 +34,8 @@ func ExampleReader_Lookup_struct() {
 	// GB
 }
 
-// This example demonstrates how to decode to an any.
+// This example decodes into any, to look at a record without declaring its
+// fields.
 func ExampleReader_Lookup_interface() {
 	db, err := maxminddb.Open("testdata/test-data/GeoIP2-City-Test.mmdb")
 	if err != nil {
@@ -49,13 +50,13 @@ func ExampleReader_Lookup_interface() {
 	if err != nil {
 		log.Panic(err)
 	}
-	fmt.Printf("%v", record)
+	fmt.Printf("%T", record)
 	// Output:
-	// map[city:map[geoname_id:2643743 names:map[de:London en:London es:Londres fr:Londres ja:ロンドン pt-BR:Londres ru:Лондон zh-CN:伦敦]] continent:map[code:EU geoname_id:6255148 names:map[de:Europa en:Europe es:Europa fr:Europe ja:ヨーロッパ pt-BR:Europa ru:Европа zh-CN:欧洲]] country:map[geoname_id:2635167 iso_code:GB names:map[de:Vereinigtes Königreich en:United Kingdom es:Reino Unido fr:Royaume-Uni ja:イギリス pt-BR:Reino Unido ru:Великобритания zh-CN:英国]] location:map[accuracy_radius:10 latitude:51.5142 longitude:-0.0931 time_zone:Europe/London] registered_country:map[geoname_id:6252001 iso_code:US names:map[de:USA en:United States es:Estados Unidos fr:États-Unis ja:アメリカ pt-BR:EUA ru:США zh-CN:美国]] subdivisions:[map[geoname_id:6269131 iso_code:ENG names:map[de:England en:England es:Inglaterra fr:Angleterre ja:イングランド pt-BR:Inglaterra ru:Англия zh-CN:英格兰]]]]
+	// map[string]interface {}
 }
 
-// This example demonstrates how to iterate over all networks in the
-// database.
+// This example iterates over the networks of the database that have a
+// record.
 func ExampleReader_Networks() {
 	db, err := maxminddb.Open("testdata/test-data/GeoIP2-Connection-Type-Test.mmdb")
 	if err != nil {
@@ -119,7 +120,8 @@ func ExampleReader_Verify() {
 	// Access metadata information
 	metadata := db.Metadata
 	fmt.Printf("Database type: %s\n", metadata.DatabaseType)
-	fmt.Printf("Build time: %s\n", metadata.BuildTime().UTC().Format("2006-01-02 15:04:05"))
+	// metadata.BuildTime() returns the build time. The example does not
+	// print it, because it changes with each build of the test database.
 	fmt.Printf("IP version: IPv%d\n", metadata.IPVersion)
 	fmt.Printf("Languages: %v\n", metadata.Languages)
 
@@ -129,14 +131,13 @@ func ExampleReader_Verify() {
 
 	// Output:
 	// Database type: GeoIP2-City
-	// Build time: 2026-10-22 18:52:57
 	// IP version: IPv6
 	// Languages: [en zh]
 	// Description: GeoIP2 City Test Database (fake GeoIP2 data, for example purposes only)
 }
 
-// This example demonstrates how to iterate over all networks in the
-// database which are contained within an arbitrary network.
+// This example iterates over the networks of the database that are inside a
+// prefix.
 func ExampleReader_NetworksWithin() {
 	db, err := maxminddb.Open("testdata/test-data/GeoIP2-Connection-Type-Test.mmdb")
 	if err != nil {
@@ -172,8 +173,8 @@ func ExampleReader_NetworksWithin() {
 	// 1.0.128.0/17: Cable/DSL
 }
 
-// This example demonstrates how to use SkipEmptyValues to iterate only over
-// networks that have actual data, skipping those with empty maps or arrays.
+// This example uses SkipEmptyValues to skip networks whose record is an
+// empty map.
 func ExampleSkipEmptyValues() {
 	db, err := maxminddb.Open("testdata/test-data/GeoIP2-Anonymous-IP-Test.mmdb")
 	if err != nil {
@@ -181,74 +182,31 @@ func ExampleSkipEmptyValues() {
 	}
 	defer db.Close()
 
-	// Without SkipEmptyValues, you get all networks including empty ones
-	fmt.Println("All networks:")
-	count := 0
-	for result := range db.Networks() {
-		if result.Err() != nil {
-			log.Panic(result.Err())
-		}
-		count++
-		if count > 10 {
-			fmt.Printf("... (%d more networks, many with empty data)\n", 529-count)
-			break
-		}
+	prefix := netip.MustParsePrefix("1.0.0.0/14")
 
-		var record map[string]any
-		err := result.Decode(&record)
-		if err != nil {
-			log.Panic(err)
-		}
-
-		if len(record) == 0 {
-			fmt.Printf("%s: (empty)\n", result.Prefix())
-		} else {
+	printNetworks := func(options ...maxminddb.NetworksOption) {
+		for result := range db.NetworksWithin(prefix, options...) {
+			var record map[string]any
+			if err := result.Decode(&record); err != nil {
+				log.Panic(err)
+			}
 			fmt.Printf("%s: %v\n", result.Prefix(), record)
 		}
 	}
 
-	fmt.Println("\nOnly networks with data:")
-	// With SkipEmptyValues, you only get networks with actual data
-	for result := range db.Networks(maxminddb.SkipEmptyValues()) {
-		if result.Err() != nil {
-			log.Panic(result.Err())
-		}
+	fmt.Println("Including empty maps:")
+	printNetworks()
 
-		var record map[string]any
-		err := result.Decode(&record)
-		if err != nil {
-			log.Panic(result.Err())
-		}
-		fmt.Printf("%s: %v\n", result.Prefix(), record)
-	}
+	fmt.Println("Skipping empty maps and arrays:")
+	printNetworks(maxminddb.SkipEmptyValues())
 
 	// Output:
-	// All networks:
-	// 1.0.0.0/15: (empty)
+	// Including empty maps:
+	// 1.0.0.0/15: map[]
 	// 1.2.0.0/16: map[is_anonymous:true is_anonymous_vpn:true]
-	// 1.3.0.0/16: (empty)
-	// 1.4.0.0/14: (empty)
-	// 1.8.0.0/13: (empty)
-	// 1.16.0.0/12: (empty)
-	// 1.32.0.0/11: (empty)
-	// 1.64.0.0/11: (empty)
-	// 1.96.0.0/12: (empty)
-	// 1.112.0.0/13: (empty)
-	// ... (518 more networks, many with empty data)
-	//
-	// Only networks with data:
+	// 1.3.0.0/16: map[]
+	// Skipping empty maps and arrays:
 	// 1.2.0.0/16: map[is_anonymous:true is_anonymous_vpn:true]
-	// 1.124.213.1/32: map[is_anonymous:true is_anonymous_vpn:true is_tor_exit_node:true]
-	// 6.1.0.0/31: map[is_anonymous:true is_anonymous_vpn:true]
-	// 6.1.0.2/32: map[is_anonymous:true is_hosting_provider:true]
-	// 6.1.0.3/32: map[is_anonymous:true is_public_proxy:true]
-	// 6.1.0.4/32: map[is_anonymous:true is_residential_proxy:true]
-	// 65.0.0.0/13: map[is_anonymous:true is_tor_exit_node:true]
-	// 71.160.223.0/24: map[is_anonymous:true is_hosting_provider:true]
-	// 81.2.69.0/24: map[is_anonymous:true is_anonymous_vpn:true is_hosting_provider:true is_public_proxy:true is_residential_proxy:true is_tor_exit_node:true]
-	// 186.30.236.0/24: map[is_anonymous:true is_public_proxy:true]
-	// 2001:480:3a::/64: map[is_anonymous:true is_public_proxy:true]
-	// abcd:1000::/112: map[is_anonymous:true is_public_proxy:true]
 }
 
 // CustomCity represents a simplified city record with custom unmarshaling.

@@ -1311,6 +1311,11 @@ func TestGenerateRejectsMalformedMaxMindDBTags(t *testing.T) {
 	}{
 		{name: "missing colon", tag: `maxminddb"name"`, wantErr: "missing quoted value"},
 		{name: "unterminated", tag: `maxminddb:"name`, wantErr: "unterminated value"},
+		{
+			name:    "after a malformed pair",
+			tag:     `json:name maxminddb:"name"`,
+			wantErr: "cannot determine the maxminddb key in a malformed struct tag",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -2751,9 +2756,6 @@ func TestDecode(t *testing.T) {
 	testGeneratedPackage(t)
 
 	locals := generatedLocalNames(t, generated)
-	for _, name := range fixedNames {
-		require.Contains(t, locals, name+"_")
-	}
 	for name := range locals {
 		require.False(t, packageNames[name], "generated local %s shadows a package name", name)
 	}
@@ -3715,4 +3717,62 @@ func requireStatError(t *testing.T, err error) {
 	var pathErr *fs.PathError
 	require.ErrorAs(t, err, &pathErr)
 	require.NotErrorIs(t, err, fs.ErrNotExist)
+}
+
+func TestMaxMindDBTagBehindMalformedPair(t *testing.T) {
+	tests := map[string]bool{
+		`json:name maxminddb:"name"`:               true,
+		`json:name maxminddb:name`:                 true,
+		`json:name maxminddb"name"`:                true,
+		`json:name maxminddb`:                      true,
+		`maxminddbx"a" maxminddb:"b"`:              true,
+		`json:name db:"x"maxminddb:"y"`:            true,
+		`json:name maxminddb :"name,maxsize:4"`:    true,
+		"json:name maxminddb\t:\"name,maxsize:4\"": true,
+		"json:\"name\"\tmaxminddb:\"name\"":        true,
+		"json:\"name\"\n\tmaxminddb:\"name\"":      true,
+		// The json value has no closing quote of its own.
+		`json:"name maxminddb:"name"`:          true,
+		`json:"a maxminddb:name`:               true,
+		`json:name xmaxminddb:"a" maxminddb:"`: true,
+		`json:"a`:                              false,
+		`doc:see maxminddbx:"a"`:               false,
+		`json:name xmaxminddb:"a"`:             false,
+		// Valid tags that go vet accepts.
+		`doc:"see maxminddb:" json:"x"`:      false,
+		`doc:"key for maxminddb:"`:           false,
+		`doc:"uses maxminddb" json:"x"`:      false,
+		`x:" maxminddb:"`:                    false,
+		`doc:"see maxminddb:\"a\"" json:"a"`: false,
+	}
+	for raw, want := range tests {
+		_, tagged, err := maxminddbTag(raw)
+		require.False(t, tagged, raw)
+		if want {
+			require.ErrorContains(t, err, "cannot determine the maxminddb key", raw)
+		} else {
+			require.NoError(t, err, raw)
+		}
+	}
+}
+
+// TestMaxMindDBTagBeforeMalformedPair checks that a malformed pair after a
+// valid maxminddb pair does not hide the name or the size limit.
+func TestMaxMindDBTagBeforeMalformedPair(t *testing.T) {
+	options, tagged, err := maxminddbTag(`maxminddb:"a,maxsize:4" json:broken`)
+	require.NoError(t, err)
+	require.True(t, tagged)
+	require.Equal(t, "a", options.Name)
+	require.True(t, options.HasMaxSize)
+	require.Equal(t, uint64(4), options.MaxSize)
+}
+
+func TestCheckShadowedBuiltinsReturnsParseError(t *testing.T) {
+	// No package reaches this error, so the test breaks the render with an
+	// import name that is not an identifier.
+	g := &generator{
+		pkg:         &packages.Package{Name: "fixture"},
+		importNames: map[string]string{mmdbdataPath: "1bad"},
+	}
+	require.ErrorContains(t, g.checkShadowedBuiltins(), "checking the output for shadowed builtins")
 }

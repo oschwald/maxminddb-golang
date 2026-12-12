@@ -261,3 +261,83 @@ func TestStringMapKeyErrorsPastDepthLimit(t *testing.T) {
 		})
 	}
 }
+
+// unhashableMapKey has an unmarshaler that stores a byte slice in an
+// interface field, so the decoded key cannot be hashed.
+type unhashableMapKey struct{ Value any }
+
+func (key *unhashableMapKey) UnmarshalMaxMindDBCursor(cursor Cursor) (Cursor, error) {
+	value, next, err := cursor.ReadString()
+	key.Value = []byte(value)
+	return next, err
+}
+
+// TestMapKeyThatCannotBeHashed checks that a key that its unmarshaler made
+// unhashable gives an error. The map insert would panic for such a key.
+func TestMapKeyThatCannotBeHashed(t *testing.T) {
+	// {"en": false}
+	data := []byte{
+		0xe1,
+		0x42, 'e', 'n',
+		0x00, 0x07,
+	}
+
+	t.Run("named key type", func(t *testing.T) {
+		var result map[unhashableMapKey]bool
+		d := New(data)
+		require.EqualError(
+			t,
+			d.Decode(0, &result),
+			"at offset 0, path /en: map key of type decoder.unhashableMapKey cannot be hashed",
+		)
+		require.Empty(t, result)
+	})
+
+	t.Run("unnamed key type with a promoted unmarshaler", func(t *testing.T) {
+		var result map[struct{ unhashableMapKey }]bool
+		d := New(data)
+		require.EqualError(
+			t,
+			d.Decode(0, &result),
+			"at offset 0, path /en: map key of type struct { decoder.unhashableMapKey } "+
+				"cannot be hashed",
+		)
+		require.Empty(t, result)
+	})
+}
+
+// sharedMapKey keeps a pointer to the key that the decoder fills, and
+// keyChangingValue uses the pointer to make that key unhashable.
+type (
+	sharedMapKey     struct{ Value any }
+	keyChangingValue bool
+)
+
+var lastSharedMapKey *sharedMapKey
+
+func (key *sharedMapKey) UnmarshalMaxMindDBCursor(cursor Cursor) (Cursor, error) {
+	lastSharedMapKey = key
+	value, next, err := cursor.ReadString()
+	key.Value = value
+	return next, err
+}
+
+func (*keyChangingValue) UnmarshalMaxMindDBCursor(cursor Cursor) (Cursor, error) {
+	lastSharedMapKey.Value = []byte("x")
+	return cursor.Skip()
+}
+
+// TestMapKeyMadeUnhashableByValue checks a key that is hashable after its
+// own unmarshaler and that the unmarshaler of the map value then changes.
+func TestMapKeyMadeUnhashableByValue(t *testing.T) {
+	// {"en": false}
+	data := []byte{0xe1, 0x42, 'e', 'n', 0x00, 0x07}
+	var result map[sharedMapKey]keyChangingValue
+	d := New(data)
+	require.EqualError(
+		t,
+		d.Decode(0, &result),
+		"at offset 0, path /en: map key of type decoder.sharedMapKey cannot be hashed",
+	)
+	require.Empty(t, result)
+}

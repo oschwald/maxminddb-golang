@@ -1193,9 +1193,12 @@ func supportedBasic(basic *types.Basic) error {
 
 func maxminddbTag(raw string) (maxminddbtag.Options, bool, error) {
 	var options maxminddbtag.Options
-	value, tagged, err := maxminddbtag.Lookup(raw)
+	value, tagged, unread, err := maxminddbtag.LookupUnread(raw)
 	if err == nil && tagged {
 		options, err = maxminddbtag.Parse(value)
+	}
+	if err == nil && unread != "" && hasMaxMindDBKey(raw) {
+		err = errors.New("cannot determine the maxminddb key in a malformed struct tag")
 	}
 	if err != nil {
 		return maxminddbtag.Options{}, false, fmt.Errorf(
@@ -1204,6 +1207,32 @@ func maxminddbTag(raw string) (maxminddbtag.Options, bool, error) {
 		)
 	}
 	return options, tagged, nil
+}
+
+// hasMaxMindDBKey reports whether raw, a tag in which
+// maxminddbtag.LookupUnread stopped at a malformed pair, has the word
+// maxminddb. Reflection ignores a maxminddb pair in such a tag at run time,
+// so the decoder would use the Go field name with no message. The function
+// looks at the whole tag, because a pair with no closing quote can take the
+// maxminddb key into its value before the scan stops. A tag with a malformed
+// pair has no reliable pair boundary, so the word counts in any place, also
+// inside a value. go vet reports such a tag in any case.
+func hasMaxMindDBKey(raw string) bool {
+	const key = "maxminddb"
+	// A key ends at one of these bytes in maxminddbtag.LookupUnread.
+	notInKey := func(b byte) bool { return b <= ' ' || b == ':' || b == '"' || b == 0x7f }
+	for start := 0; ; {
+		i := strings.Index(raw[start:], key)
+		if i < 0 {
+			return false
+		}
+		i += start
+		end := i + len(key)
+		if (i == 0 || notInKey(raw[i-1])) && (end == len(raw) || notInKey(raw[end])) {
+			return true
+		}
+		start = end
+	}
 }
 
 func maxSizeKindForPlan(plan *decodePlan) (decodeKind, bool) {
@@ -2723,8 +2752,7 @@ func (g *generator) checkShadowedBuiltins() error {
 	g.nextID = 0
 	file, err := parser.ParseFile(token.NewFileSet(), "", source, parser.SkipObjectResolution)
 	if err != nil {
-		// The real render reports the problem with the package's own names.
-		return nil //nolint:nilerr // Reported by render.
+		return fmt.Errorf("checking the output for shadowed builtins: %w", err)
 	}
 	scope := g.pkg.Types.Scope()
 	shadowed := make(map[string]types.Object)
