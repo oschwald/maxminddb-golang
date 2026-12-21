@@ -68,6 +68,15 @@ func SkipEmptyValues() NetworksOption {
 // Networks without data are excluded by default. To include them, use
 // [IncludeNetworksWithoutData].
 //
+// The number of networks has no practical limit if the search tree is
+// malicious. Call [Reader.Verify] first on a database that you do not trust.
+// Verify does not limit the time to decode the records of all networks, so
+// also limit the number of results or the time. The iterator yields an error
+// if it visits too many nodes after the last result. It does not limit the
+// total number of visits. The limit grows with the number of nodes. Even a
+// malicious file of tens of megabytes can block for a long time before the next
+// result or the error. A check in the loop body does not run during that time.
+//
 // Check each Result for an error. A closed or zero-value Reader yields one
 // Result with an error.
 func (r *Reader) Networks(options ...NetworksOption) iter.Seq[Result] {
@@ -94,9 +103,28 @@ func (r *Reader) Networks(options ...NetworksOption) iter.Seq[Result] {
 // Networks without data are excluded by default. To include them, use
 // [IncludeNetworksWithoutData].
 //
+// The number of networks has no practical limit if the search tree is
+// malicious. Call [Reader.Verify] first on a database that you do not trust.
+// Verify does not limit the time to decode the records of all networks, so
+// also limit the number of results or the time. The iterator yields an error
+// if it visits too many nodes after the last result. It does not limit the
+// total number of visits. The limit grows with the number of nodes. Even a
+// malicious file of tens of megabytes can block for a long time before the next
+// result or the error. A check in the loop body does not run during that time.
+//
 // Check each Result for an error. A closed or zero-value Reader and an
 // invalid prefix yield one Result with an error.
 func (r *Reader) NetworksWithin(prefix netip.Prefix, options ...NetworksOption) iter.Seq[Result] {
+	return r.networksWithin(prefix, r.searchTreeVisitLimit(), options)
+}
+
+// networksWithin implements NetworksWithin. The iterator yields an error if it
+// must visit more than visitLimit nodes to find the next result or the end.
+func (r *Reader) networksWithin(
+	prefix netip.Prefix,
+	visitLimit uint64,
+	options []NetworksOption,
+) iter.Seq[Result] {
 	return func(yield func(Result) bool) {
 		if r.buffer == nil {
 			yield(Result{
@@ -176,6 +204,12 @@ func (r *Reader) NetworksWithin(prefix netip.Prefix, options ...NetworksOption) 
 			},
 		)
 
+		// If the iterator yields nothing, the caller cannot stop it. This counts
+		// the node visits since the last yield, which visitLimit limits. Verify
+		// applies the same limit to the whole tree, so a database that passes
+		// Verify never goes above it.
+		visits := uint64(0)
+
 		for len(nodes) > 0 {
 			node := nodes[len(nodes)-1]
 			nodes = nodes[:len(nodes)-1]
@@ -191,14 +225,14 @@ func (r *Reader) NetworksWithin(prefix netip.Prefix, options ...NetworksOption) 
 						if !ok {
 							return
 						}
+						visits = 0
 					}
 					break
 				}
 				// This skips IPv4 aliases without hardcoding the networks that the writer
 				// currently aliases. A shared data record is not an aliased subtree.
-				if !n.includeAliasedNetworks && r.ipv4Start != 0 &&
-					node.pointer == r.ipv4Start && r.hasIPv4Subtree() &&
-					!isInIPv4Subtree(node.ip) {
+				if !n.includeAliasedNetworks && node.pointer == r.ipv4Start &&
+					r.canHaveIPv4Aliases() && !isInIPv4Subtree(node.ip) {
 					break
 				}
 
@@ -225,6 +259,7 @@ func (r *Reader) NetworksWithin(prefix netip.Prefix, options ...NetworksOption) 
 					if !ok {
 						return
 					}
+					visits = 0
 					break
 				}
 				ipRight := node.ip.As16()
@@ -242,6 +277,19 @@ func (r *Reader) NetworksWithin(prefix netip.Prefix, options ...NetworksOption) 
 					return
 				}
 				ipRight[node.bit>>3] |= 1 << (7 - (node.bit % 8))
+
+				if visits == visitLimit {
+					yield(Result{
+						ip:        mappedIP(node.ip),
+						prefixLen: uint8(node.bit),
+						err: mmdberrors.NewInvalidDatabaseError(
+							"invalid search tree: no result after %d node visits",
+							visitLimit,
+						),
+					})
+					return
+				}
+				visits++
 
 				baseOffset := node.pointer * r.nodeOffsetMult
 				leftPointer, rightPointer, err := readNodePairBySize(

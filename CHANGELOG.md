@@ -11,6 +11,9 @@
   large tree fail slightly below the limit. The limit does not cover
   the time to decode the record of each network. `Verify` now allocates 4 more
   bytes for each node in the tree and can take longer.
+- `Networks` and `NetworksWithin` now yield an `InvalidDatabaseError` and
+  stop after the same number of node visits without a result. Before, the
+  caller could not stop an iteration that skipped every network.
 
 ## 2.10.0 - 2026-12-12
 
