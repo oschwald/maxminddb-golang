@@ -14,6 +14,7 @@
 - `Networks` and `NetworksWithin` now yield an `InvalidDatabaseError` and
   stop after the same number of node visits without a result. Before, the
   caller could not stop an iteration that skipped every network.
+- `Networks` can run faster when it skips many networks without data.
 
 ## 2.10.0 - 2026-12-12
 

@@ -156,27 +156,12 @@ func (r *Reader) networksWithin(
 		ip := prefix.Addr()
 		netIP := ip
 		stopBit := prefix.Bits()
-		// Only an IPv6 prefix outside ::/96 can start below the root of an alias.
-		// The IPv4 path must not pay for this check.
-		stopAtAliasRoot := false
 		if ip.Is4() {
 			netIP = v4ToV16(ip)
 			stopBit += 96
-		} else {
-			stopAtAliasRoot = !n.includeAliasedNetworks && !isInIPv4Subtree(ip) &&
-				r.canHaveIPv4Aliases()
 		}
 
-		var (
-			pointer uint
-			bit     int
-			err     error
-		)
-		if stopAtAliasRoot {
-			pointer, bit, err = r.startNodeSkippingAliases(ip, stopBit)
-		} else {
-			pointer, bit, err = r.traverseTree(ip, 0, stopBit)
-		}
+		pointer, bit, err := r.startNode(ip, stopBit, n.includeAliasedNetworks)
 		if err != nil {
 			yield(Result{
 				ip:  ip,
@@ -307,17 +292,30 @@ func (r *Reader) networksWithin(
 				}
 
 				node.bit++
-				nodes = append(nodes, netNode{
-					pointer: rightPointer,
-					ip:      netip.AddrFrom16(ipRight),
-					bit:     node.bit,
-				})
+				// Do not put an empty network on the stack only to skip it later.
+				if rightPointer != r.Metadata.NodeCount || n.includeEmptyNetworks {
+					nodes = append(nodes, netNode{
+						pointer: rightPointer,
+						ip:      netip.AddrFrom16(ipRight),
+						bit:     node.bit,
+					})
+				}
 
 				node.pointer = leftPointer
 			}
 		}
 		runtime.KeepAlive(r)
 	}
+}
+
+// startNode returns the node and depth where the iteration for a prefix
+// starts.
+func (r *Reader) startNode(ip netip.Addr, stopBit int, includeAliases bool) (uint, int, error) {
+	// Only an IPv6 prefix outside ::/96 can start below the root of an alias.
+	if includeAliases || isInIPv4Subtree(ip) || !r.canHaveIPv4Aliases() {
+		return r.traverseTree(ip, 0, stopBit)
+	}
+	return r.startNodeSkippingAliases(ip, stopBit)
 }
 
 // canHaveIPv4Aliases returns true if the search tree has an IPv4 subtree
