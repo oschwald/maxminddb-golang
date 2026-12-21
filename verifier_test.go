@@ -62,23 +62,193 @@ func BenchmarkVerifySearchTree(b *testing.B) {
 	}
 }
 
-func TestVerifySearchTreeBoundsDAGTraversal(t *testing.T) {
-	const nodeCount uint = 32
+func TestVerifySearchTreeLimitsVisits(t *testing.T) {
+	tests := []struct {
+		name      string
+		ipVersion uint
+		nodeCount uint
+		wantError bool
+	}{
+		{name: "IPv4 below limit", ipVersion: 4, nodeCount: 16},
+		{name: "IPv4 above limit", ipVersion: 4, nodeCount: 32, wantError: true},
+		{name: "IPv6 above limit", ipVersion: 6, nodeCount: 128, wantError: true},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			v := verifier{reader: &Reader{
+				buffer:          amplifyingSearchTree(test.nodeCount),
+				dataSectionSize: 1,
+				nodeOffsetMult:  6,
+				Metadata: Metadata{
+					IPVersion:  test.ipVersion,
+					NodeCount:  test.nodeCount,
+					RecordSize: 24,
+				},
+			}}
+			offsets, stateCount, err := v.verifySearchTreeWithStateCount()
+			if test.wantError {
+				require.ErrorAs(t, err, new(InvalidDatabaseError))
+				require.ErrorContains(t, err, "node visits")
+			} else {
+				require.NoError(t, err)
+				assert.Equal(t, map[uint]struct{}{0: {}}, offsets)
+			}
+			assert.Equal(t, test.nodeCount, stateCount)
+		})
+	}
+}
 
-	v := verifier{reader: &Reader{
-		buffer:          amplifyingSearchTree(nodeCount),
-		dataSectionSize: 1,
-		nodeOffsetMult:  6,
+// TestVerifySearchTreeAcceptsAliasesOfLargeSubtree checks that the limit
+// grows with the node count. The full walk of this tree visits 91 nodes for
+// each node in the tree.
+func TestVerifySearchTreeAcceptsAliasesOfLargeSubtree(t *testing.T) {
+	const (
+		ipv4Root   uint = 96
+		ipv4Levels uint = 18
+		aliases    uint = 90
+		nodeCount       = ipv4Root + 1<<ipv4Levels - 1
+	)
+	buffer := make([]byte, 0, int(nodeCount*6))
+	appendNode := func(left, right uint) {
+		for _, pointer := range [2]uint{left, right} {
+			buffer = append(buffer, byte(pointer>>16), byte(pointer>>8), byte(pointer))
+		}
+	}
+	for node := range ipv4Root {
+		right := nodeCount
+		if node < aliases {
+			right = ipv4Root
+		}
+		appendNode(node+1, right)
+	}
+	// The IPv4 subtree is a complete binary tree without shared nodes.
+	for i := range nodeCount - ipv4Root {
+		left := ipv4Root + 2*i + 1
+		if left >= nodeCount {
+			appendNode(nodeCount, nodeCount)
+			continue
+		}
+		appendNode(left, left+1)
+	}
+
+	reader := &Reader{
+		buffer:         buffer,
+		nodeOffsetMult: 6,
 		Metadata: Metadata{
-			IPVersion:  4,
+			IPVersion:  6,
 			NodeCount:  nodeCount,
 			RecordSize: 24,
 		},
-	}}
-	offsets, stateCount, err := v.verifySearchTreeWithStateCount()
+	}
+	walker := searchTreeWalker{
+		reader:     reader,
+		nodeStates: make([]uint8, int(nodeCount)),
+		nodeVisits: make([]float32, int(nodeCount)),
+	}
+	height, visits, err := walker.verifyNode(0, 0)
 	require.NoError(t, err)
-	assert.Equal(t, map[uint]struct{}{0: {}}, offsets)
-	assert.Equal(t, nodeCount, stateCount)
+	assert.Equal(t, uint8(ipv4Root+ipv4Levels), height)
+	assert.Equal(t, nodeCount, walker.stateCount)
+	wantVisits := ipv4Root + (aliases+1)*(nodeCount-ipv4Root)
+	assert.InEpsilon(t, wantVisits, visits, 1.0/(1<<16))
+
+	_, err = (&verifier{reader: reader}).verifySearchTree()
+	require.NoError(t, err)
+}
+
+// TestVerifySearchTreeVisitLimitBoundary uses a chain of nodes. The two
+// records of each of the last 20 or 24 nodes point to the next node, so these
+// nodes need 2^20-1 or 2^24-1 visits. Each node before them adds one visit.
+// Nodes that no path reaches raise the limit to 2^24. There float32 rounds
+// 2^24+1 down to the limit, but Verify must still reject the tree.
+//
+// The parents come first. The left record of each parent points to a chain of
+// sideNodes nodes, and the right record points to the next node. Each parent
+// adds sideNodes+1 visits, which float32 rounds to 4 above 2^24.
+func TestVerifySearchTreeVisitLimitBoundary(t *testing.T) {
+	tests := []struct {
+		name         string
+		nodeCount    uint
+		parents      uint
+		sideNodes    uint
+		singleNodes  uint
+		sharingNodes uint
+		wantError    bool
+	}{
+		{name: "at small limit", nodeCount: 21, singleNodes: 1, sharingNodes: 20},
+		{
+			name:      "above small limit",
+			nodeCount: 22, singleNodes: 2, sharingNodes: 20,
+			wantError: true,
+		},
+		{name: "below large limit", nodeCount: 1 << 17, singleNodes: 2, sharingNodes: 23},
+		{
+			name:      "above large limit",
+			nodeCount: 1 << 17, singleNodes: 2, sharingNodes: 24,
+			wantError: true,
+		},
+		{
+			// The rounded count is less than 4 visits below the cutoff.
+			name:      "rounded up to just below cutoff",
+			nodeCount: 131_077, parents: 95, sideNodes: 2, singleNodes: 1, sharingNodes: 24,
+		},
+		{
+			// The tree needs 3 visits more than the limit, but the rounded count
+			// is 100 below the limit.
+			name:      "rounded down to below limit",
+			nodeCount: 131_076, parents: 103, sideNodes: 4, singleNodes: 1, sharingNodes: 24,
+			wantError: true,
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			buffer := make([]byte, test.nodeCount*6)
+			setPointer := func(record, pointer uint) {
+				buffer[record*3] = byte(pointer >> 16)
+				buffer[record*3+1] = byte(pointer >> 8)
+				buffer[record*3+2] = byte(pointer)
+			}
+			firstSharing := test.parents + test.singleNodes
+			firstSide := firstSharing + test.sharingNodes
+			end := firstSide + test.sideNodes
+			for node := range end {
+				next := node + 1
+				if next == firstSide || next == end {
+					next = test.nodeCount
+				}
+				left := test.nodeCount
+				if node < test.parents {
+					left = firstSide
+				} else if node >= firstSharing && node < firstSide {
+					left = next
+				}
+				setPointer(2*node, left)
+				setPointer(2*node+1, next)
+			}
+
+			v := verifier{reader: &Reader{
+				buffer:         buffer,
+				nodeOffsetMult: 6,
+				Metadata: Metadata{
+					IPVersion:  6,
+					NodeCount:  test.nodeCount,
+					RecordSize: 24,
+				},
+			}}
+			_, err := v.verifySearchTree()
+			if test.wantError {
+				require.ErrorAs(t, err, new(InvalidDatabaseError))
+				require.ErrorContains(t, err, "node visits")
+			} else {
+				require.NoError(t, err)
+			}
+		})
+	}
+}
+
+func TestSearchTreeVisitLimitAbove32Bits(t *testing.T) {
+	reader := &Reader{Metadata: Metadata{NodeCount: 1 << 25}}
+	assert.Equal(t, uint64(1)<<32, reader.searchTreeVisitLimit())
 }
 
 func TestVerifySearchTreeRejectsCycleWithinStateBound(t *testing.T) {
@@ -142,10 +312,13 @@ func TestVerifySearchTreeChecksMemoizedSubtreeHeight(t *testing.T) {
 			// 1 -> 2 -> data. The right branch takes a longer chain back to node
 			// 1, which is still within the address depth limit. Its cached height
 			// must count toward the full path, even without revisiting node 2.
+			for node := range test.nodeCount {
+				setChildren(node, node+1, test.nodeCount)
+			}
 			setChildren(0, 1, 3)
 			dataPointer := test.nodeCount + dataSectionSeparatorSize
 			setChildren(2, dataPointer, dataPointer)
-			setChildren(test.nodeCount-1, 1, 1)
+			setChildren(test.nodeCount-1, 1, test.nodeCount)
 
 			v := verifier{reader: &Reader{
 				buffer:          buffer,

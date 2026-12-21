@@ -18,6 +18,11 @@ type searchTreeWalker struct {
 	reader     *Reader
 	offsets    map[uint]struct{}
 	nodeStates []uint8
+	// nodeVisits has the number of nodes that a walk of all paths below each
+	// verified node visits, with the node itself. It counts a shared node once
+	// for each path. float32 is exact up to 2^24 and cannot overflow to a small
+	// number.
+	nodeVisits []float32
 	stateCount uint
 }
 
@@ -26,23 +31,25 @@ const (
 	searchTreeNodeVisiting  = 255
 )
 
-func (w *searchTreeWalker) verifyNode(node, bitDepth uint) (uint8, error) {
+// verifyNode returns the height of the subtree at the node and the number of
+// visits that a walk of all its paths needs.
+func (w *searchTreeWalker) verifyNode(node, bitDepth uint) (uint8, float32, error) {
 	if bitDepth >= 128 {
-		return 0, mmdberrors.NewInvalidDatabaseError(
+		return 0, 0, mmdberrors.NewInvalidDatabaseError(
 			"invalid search tree: internal node at bit depth %d",
 			bitDepth,
 		)
 	}
 	switch w.nodeStates[node] {
 	case searchTreeNodeVisiting:
-		return 0, mmdberrors.NewInvalidDatabaseError(
+		return 0, 0, mmdberrors.NewInvalidDatabaseError(
 			"invalid search tree: cycle at node %d",
 			node,
 		)
 	case searchTreeNodeUnvisited:
 		// Visit the node below.
 	default:
-		return w.nodeStates[node], nil
+		return w.nodeStates[node], w.nodeVisits[node], nil
 	}
 	w.nodeStates[node] = searchTreeNodeVisiting
 	w.stateCount++
@@ -54,41 +61,43 @@ func (w *searchTreeWalker) verifyNode(node, bitDepth uint) (uint8, error) {
 		w.reader.Metadata.RecordSize,
 	)
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 
-	leftHeight, err := w.verifyPointer(left, bitDepth+1)
+	leftHeight, leftVisits, err := w.verifyPointer(left, bitDepth+1)
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
-	rightHeight, err := w.verifyPointer(right, bitDepth+1)
+	rightHeight, rightVisits, err := w.verifyPointer(right, bitDepth+1)
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 	maximumChildHeight := max(leftHeight, rightHeight)
 	if maximumChildHeight == 128 {
-		return 0, mmdberrors.NewInvalidDatabaseError(
+		return 0, 0, mmdberrors.NewInvalidDatabaseError(
 			"invalid search tree: path exceeds 128 bits",
 		)
 	}
 	height := maximumChildHeight + 1
+	visits := 1 + leftVisits + rightVisits
 	w.nodeStates[node] = height
-	return height, nil
+	w.nodeVisits[node] = visits
+	return height, visits, nil
 }
 
-func (w *searchTreeWalker) verifyPointer(pointer, bitDepth uint) (uint8, error) {
+func (w *searchTreeWalker) verifyPointer(pointer, bitDepth uint) (uint8, float32, error) {
 	if pointer == w.reader.Metadata.NodeCount {
-		return 0, nil
+		return 0, 0, nil
 	}
 	if pointer < w.reader.Metadata.NodeCount {
 		return w.verifyNode(pointer, bitDepth)
 	}
 	offset, err := w.reader.resolveDataPointer(pointer)
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 	w.offsets[uint(offset)] = struct{}{}
-	return 0, nil
+	return 0, 0, nil
 }
 
 // Verify checks the metadata, the search tree, the data section separator
@@ -107,6 +116,18 @@ func (w *searchTreeWalker) verifyPointer(pointer, bitDepth uint) (uint8, error) 
 //   - The search tree must point to the start of every top-level value of
 //     the data section. The specification allows a top-level value that only
 //     a data pointer reaches.
+//   - Paths in the search tree can share nodes, as the aliases of the IPv4
+//     subtree do. A walk of all paths must not visit more than 128 nodes for
+//     each node in the tree, or 1,048,576 nodes if that is more. Nodes that
+//     no path reaches also raise this limit. The count is rounded, so a tree
+//     with 131,072 nodes or more can also fail if it is less than 0.01% below
+//     the limit. A valid database that shares nodes to an extreme degree can
+//     exceed the limit.
+//
+// The limit on node visits also limits how many networks [Reader.Networks]
+// and [Reader.NetworksWithin] yield. It does not limit the time to decode the
+// records of these networks. If you decode the records of a database that you
+// do not trust, also limit the number of results or the time.
 //
 // Each data record and the metadata section get their own set of the limits
 // that [Result.Decode] describes. A successful result applies only while the
@@ -256,14 +277,30 @@ func (v *verifier) verifySearchTreeWithStateCount() (map[uint]struct{}, uint, er
 		reader:     reader,
 		offsets:    offsets,
 		nodeStates: make([]uint8, int(nodeCount)),
+		nodeVisits: make([]float32, int(nodeCount)),
 	}
-	height, err := walker.verifyNode(0, uint(bitDepth))
+	height, visits, err := walker.verifyNode(0, uint(bitDepth))
 	if err != nil {
 		return nil, walker.stateCount, err
 	}
 	if uint(bitDepth)+uint(height) > 128 {
 		return nil, walker.stateCount, mmdberrors.NewInvalidDatabaseError(
 			"invalid search tree: path exceeds 128 bits",
+		)
+	}
+
+	visitLimit := reader.searchTreeVisitLimit()
+	maxVisits := float64(visitLimit)
+	if visitLimit >= 1<<24 {
+		// Each of the at most 256 additions on a path can round down by 2^-24 of
+		// the sum. Without this margin, a tree could pass and still exceed the
+		// limit of the iterator.
+		maxVisits *= 1 - 1.0/(1<<16)
+	}
+	if float64(visits) > maxVisits {
+		return nil, walker.stateCount, mmdberrors.NewInvalidDatabaseError(
+			"invalid search tree: a full walk can need more than %d node visits",
+			visitLimit,
 		)
 	}
 
