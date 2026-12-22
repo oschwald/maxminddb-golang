@@ -1,6 +1,6 @@
 # Changes
 
-## Unreleased
+## 2.10.1 - 2026-12-22
 
 - `Reader.Verify` now rejects a search tree whose paths share so many nodes
   that a full walk visits more than 128 nodes for each node in the tree, or
