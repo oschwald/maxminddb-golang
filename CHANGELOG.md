@@ -1,5 +1,21 @@
 # Changes
 
+## Unreleased
+
+- `Reader.Verify` now rejects a search tree whose paths share so many nodes
+  that a full walk visits more than 128 nodes for each node in the tree, or
+  1,048,576 nodes if that is more. Before, a small malicious database could
+  pass `Verify` and make `Networks` and `NetworksWithin` run almost without
+  end. The normal aliases of the IPv4 subtree still pass. A valid database
+  that shares nodes to an extreme degree can fail. Rounding can also make a
+  large tree fail slightly below the limit. The limit does not cover
+  the time to decode the record of each network. `Verify` now allocates 4 more
+  bytes for each node in the tree and can take longer.
+- `Networks` and `NetworksWithin` now yield an `InvalidDatabaseError` and
+  stop after the same number of node visits without a result. Before, the
+  caller could not stop an iteration that skipped every network.
+- `Networks` can run faster when it skips many networks without data.
+
 ## 2.10.0 - 2026-12-12
 
 ### Before you upgrade

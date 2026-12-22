@@ -193,6 +193,12 @@ the IPv4 networks in an IPv6 database. `IncludeNetworksWithoutData` and
 `IncludeAliasedNetworks` change this. `SkipEmptyValues` also skips records
 that are an empty map or an empty array.
 
+A small malicious database can describe an almost unlimited number of
+networks. Call `Verify` before you iterate over a database that you do not
+trust. `Verify` limits the number of networks, but not the time to decode the
+record of each network. Also limit the number of results or the time. See
+[Untrusted Databases](#untrusted-databases).
+
 ## Custom Decoding
 
 Reflection decoding is the default and needs no setup. Two alternatives decode

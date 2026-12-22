@@ -75,7 +75,8 @@
 //
 // Lookups do not validate the parts of a database that they do not read.
 // Call [Reader.Verify] once on a database from a source that you do not
-// trust, before the first lookup.
+// trust, before the first lookup. Without Verify, the number of networks that
+// [Reader.Networks] and [Reader.NetworksWithin] yield has no practical limit.
 package maxminddb
 
 import (
@@ -473,6 +474,23 @@ func (r *Reader) setIPv4Start() error {
 
 func (r *Reader) hasIPv4Subtree() bool {
 	return r.Metadata.IPVersion == 4 || r.ipv4Start < r.Metadata.NodeCount
+}
+
+const (
+	// minSearchTreeVisitLimit keeps small trees that share many nodes valid.
+	// A walk of this many nodes takes milliseconds.
+	minSearchTreeVisitLimit = 1 << 20
+	// searchTreeVisitsPerNode is far above the ratio in known databases. The
+	// ratio is below 4 with all IPv4 aliases, or up to about 18 if the
+	// database stores identical subtrees once.
+	searchTreeVisitsPerNode = 128
+)
+
+// searchTreeVisitLimit returns how many nodes a walk of all paths in the
+// search tree can visit. Paths can share nodes, so without a limit the number
+// of visits can grow exponentially with the depth of the tree.
+func (r *Reader) searchTreeVisitLimit() uint64 {
+	return max(minSearchTreeVisitLimit, searchTreeVisitsPerNode*uint64(r.Metadata.NodeCount))
 }
 
 var zeroIP = netip.MustParseAddr("::")
