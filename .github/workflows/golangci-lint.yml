@@ -29,12 +29,12 @@ jobs:
       # The action runs the golangci-lint that mise installed. It also checks
       # .golangci.yml, annotates the pull request and keeps the lint cache.
       - name: golangci-lint
-        uses: golangci/golangci-lint-action@v9
+        uses: golangci/golangci-lint-action@v10
         with:
           install-mode: none
           problem-matchers: true
       - name: golangci-lint (cachemetrics)
-        uses: golangci/golangci-lint-action@v9
+        uses: golangci/golangci-lint-action@v10
         with:
           install-mode: none
           args: --build-tags=cachemetrics
